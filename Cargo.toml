@@ -1,0 +1,15 @@
+[workspace]
+members = [
+    "crates/lean_agg",
+    "crates/p128_whir",
+    "crates/stage1_bin",
+    "crates/stage2_p128",
+    "crates/stage3_p128",
+]
+exclude = ["vendor/leanVM"]
+resolver = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = 0

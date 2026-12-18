@@ -1,0 +1,64 @@
+{
+  "fixture_name": "stock_leanvm_1m_rate4",
+  "repo_url": "https://github.com/leanEthereum/leanVM",
+  "commit_sha": "ee8618e28873bf00a783eeeb1c41b690ddda5469",
+  "toolchain": "rustc 1.100.1 (RUSTUP_TOOLCHAIN=stable)",
+  "prover": "StableProver",
+  "log_inv_rate": 4,
+  "security_bits": 128,
+  "loop_iters": 40000,
+  "public_input_e": [
+    {
+      "c0": "0x1122334455667788",
+      "c1": "0x99aabbccddeeff00",
+      "c2": "0x0000000000000000"
+    },
+    {
+      "c0": "0x0102030405060708",
+      "c1": "0x1020304050607080",
+      "c2": "0x0000000000000000"
+    }
+  ],
+  "public_input_bytes_hex": "887766554433221100ffeeddccbbaa9908070605040302018070605040302010",
+  "prove_time_ms": 3803.071292,
+  "verify_time_ms": 8.657715999999999,
+  "proof_bytes": 189232,
+  "opcode_coverage": {
+    "xor_rows": 80003,
+    "mul_rows": 120004,
+    "set_rows": 440032,
+    "deref_rows": 240011,
+    "deref_cell_count": 160007,
+    "deref_pc_count": 40002,
+    "deref_fp_count": 40002,
+    "jump_rows": 80005,
+    "jump_taken_count": 40002,
+    "jump_untaken_count": 40003,
+    "keccak_rows": 40005,
+    "keccak_modes_executed": [
+      "even_in_odd_out_all (in_odd=false, out_odd=true, out_all=true)",
+      "odd_in_even_placed0 (in_odd=true, out_two=true, place=Some(0))",
+      "even_in_val_placed4 (in_odd=false, out_two=true, val=true, place=Some(4))",
+      "odd_in_even_out_two (in_odd=true, out_two=true)",
+      "even_in_default_1cell (all flags false, looped)"
+    ],
+    "all_tables_nonzero": true
+  },
+  "negative_tamper_tests": [
+    {
+      "name": "flip_1_bit_proof_byte_94616",
+      "rejected": true,
+      "error": "Merkle root mismatch"
+    },
+    {
+      "name": "flip_1_bit_public_input_byte_0",
+      "rejected": true,
+      "error": "GKR layer 22: children do not match the sumcheck"
+    },
+    {
+      "name": "flip_1_bit_bytecode_immediate_slot4_pc0",
+      "rejected": true,
+      "error": "GKR layer 22: children do not match the sumcheck"
+    }
+  ]
+}

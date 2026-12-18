@@ -1,0 +1,11 @@
+/target
+/artifacts
+contracts/out
+contracts/cache
+contracts/broadcast
+proofs/*.bin
+*.log
+s3_*_vec.bin
+sol_stage3_metadata.json
+anvil_receipt*.json
+.DS_Store

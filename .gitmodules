@@ -1,0 +1,3 @@
+[submodule "vendor/leanVM"]
+	path = vendor/leanVM
+	url = https://github.com/leanEthereum/leanVM.git

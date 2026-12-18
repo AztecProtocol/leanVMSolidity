@@ -1,0 +1,21 @@
+[package]
+name = "stage3_p128"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+p128_whir = { path = "../p128_whir" }
+stage2_p128 = { path = "../stage2_p128" }
+stage1_bin = { path = "../stage1_bin" }
+lean_agg = { path = "../lean_agg" }
+verifier = { path = "../../vendor/leanVM/crates/verifier" }
+primitives = { package = "stable_primitives", path = "../../vendor/leanVM/crates/stable_prover/primitives" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256", features = ["std"] }
+rayon = "1.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha3 = "0.10"
+
+[dev-dependencies]
+rand = "0.9"

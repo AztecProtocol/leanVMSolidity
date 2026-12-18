@@ -1,0 +1,35 @@
+{
+  "cycles": 1000060,
+  "table_names": [
+    "XOR",
+    "MUL",
+    "SET",
+    "DEREF",
+    "JUMP",
+    "KECCAK"
+  ],
+  "table_heights": [
+    80003,
+    120004,
+    440032,
+    240011,
+    80005,
+    40005
+  ],
+  "table_log_heights": [
+    17,
+    17,
+    19,
+    18,
+    17,
+    16
+  ],
+  "total_committed": 28639296,
+  "memory_used": 1280099,
+  "log_memory": 21,
+  "stack_log": 25,
+  "stack_lanes": 55,
+  "keccak_log_steps": 16,
+  "keccak_depth": 12,
+  "keccak_segments": 2
+}

@@ -1,0 +1,17 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+cache_path = "cache"
+libs = ["lib"]
+solc_version = "0.8.28"
+optimizer = true
+optimizer_runs = 2000
+via_ir = true
+evm_version = "prague"
+gas_limit = "18446744073709551615"
+fs_permissions = [
+    { access = "read", path = "../proofs" },
+    { access = "read", path = "../fixtures" },
+    { access = "read", path = "../" },
+]

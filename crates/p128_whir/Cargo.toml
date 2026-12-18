@@ -1,0 +1,14 @@
+[package]
+name = "p128_whir"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256", features = ["std"] }
+rayon = "1.10"
+sha3 = "0.10"
+
+[dev-dependencies]
+rand = "0.9"
+libc = "0.2"

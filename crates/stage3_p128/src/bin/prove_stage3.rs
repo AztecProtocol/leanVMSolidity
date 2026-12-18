@@ -31,8 +31,9 @@ use stage3_p128::keccak_gkr_s3::{
     Z_VARS as S3_KEC_Z_VARS,
 };
 use stage3_p128::stage3_air::{
-    S3_KEC_CONSTR_COLS, S3_TABLE_COL_EVALS_LEN, STAGE3_PROTOCOL_DOMAIN, Stage3Proof,
-    build_s3_fixed_poly, f192_to_be32_bytes, prove_stage3, s3_config_jb100_128x, verify_stage3,
+    S3_KEC_CONSTR_COLS, S3_TABLE_COL_EVALS_LEN, STAGE3_LOGUP_GRIND_BITS, STAGE3_PROTOCOL_DOMAIN,
+    Stage3Proof, build_s3_fixed_poly, f192_to_be32_bytes, prove_stage3, s3_config_jb122_256x,
+    verify_stage3,
 };
 use stage3_p128::verify_s2_circuit::{compile_verify_s2_circuit, keccak_trace_to_perm_states};
 
@@ -63,6 +64,10 @@ fn whir_config_json(name: &str, cfg: &WhirConfig, root: [u8; 32]) -> serde_json:
         "domain_reductions": cfg.domain_reductions,
         "pow_bits": cfg.pow_bits,
         "queries": cfg.queries,
+        "fold_grind_bits": cfg.fold_grind_bits,
+        "ood_grind_bits": cfg.ood_grind_bits,
+        "batch_grind_bits": cfg.batch_grind_bits,
+        "logup_grind_bits": STAGE3_LOGUP_GRIND_BITS,
     })
 }
 
@@ -131,7 +136,7 @@ fn run_stage1_and_stage2(
         lean_agg::build_witness_and_pub(&bc_u64, &pi_bytes, &inner_proof).unwrap();
     let exec_s1 = cpu_trace::execute(&isa_prog, &w_s1, pub_in_f192).unwrap();
     assert!(exec_s1.unconstrained_reads.is_empty());
-    let s1_cfg = Stage1WhirConfig::jb100(S1_MAIN_LOG_VARS);
+    let s1_cfg = Stage1WhirConfig::jb124(S1_MAIN_LOG_VARS);
     let s1_proof = prove_stage1(&isa_prog, &exec_s1, &expected_vk, pub_in_f192, s1_cfg)
         .expect("prove_stage1");
     let s1_secs = t_s1.elapsed().as_secs_f64();
@@ -154,7 +159,7 @@ fn run_stage1_and_stage2(
         bad_s1[mid] ^= 1;
         assert!(verify_stage1(&expected_vk, pub_in_f192, &bad_s1).is_err());
         assert!(
-            execute_microvm(s2_prog, expected_vk, pub_in, &bad_s1, 300_000, true).is_err(),
+            execute_microvm(s2_prog, expected_vk, pub_in, &bad_s1, 327_680, true).is_err(),
             "[{name}] Layer 2 Stage 1 tamper must fail microvm!"
         );
     }
@@ -162,7 +167,7 @@ fn run_stage1_and_stage2(
     // Live Stage 2 prove & verify
     let t_s2 = Instant::now();
     let exec_s2 =
-        execute_microvm(s2_prog, expected_vk, pub_in, &s1_proof, 300_000, true).unwrap();
+        execute_microvm(s2_prog, expected_vk, pub_in, &s1_proof, 327_680, true).unwrap();
     let (s2_proof, s2_timings) =
         prove_stage2(s2_cfg, s2_layout, vk_s2, s2_prog, &exec_s2, expected_vk, pub_in);
     let s2_secs = t_s2.elapsed().as_secs_f64();
@@ -428,35 +433,22 @@ fn main() {
 
     let s3_layout = S3Layout::build();
     let p_fixed_s3 = build_s3_fixed_poly(&s3_layout, &circuit);
-    let cfg_s3 = s3_config_jb100_128x();
-
-    let t_vk = Instant::now();
-    let vk_s3 = build_fixed_vk(&p_fixed_s3, &cfg_s3);
-    println!(
-        "Built Stage 3 fixed VK in {:.3}s: jb100_128x={}",
-        t_vk.elapsed().as_secs_f64(),
-        hex_encode(&vk_s3.root),
-    );
+    let cfg_s3 = s3_config_jb122_256x();
 
     let s2_layout = VmS2Layout::build();
     let s2_prog = build_verify_stage1_program();
-    let s2_cfg = WhirConfig::stage2_jb100(S2_MAIN_VARS);
+    let s2_cfg = WhirConfig::stage2_jb122(S2_MAIN_VARS);
     let p_fixed_s2 = build_s2_fixed_poly(&s2_prog);
     let vk_s2 = build_fixed4_vk(&p_fixed_s2, &s2_cfg);
-    println!("Stage 2 fixed_vk_root={}", hex_encode(&vk_s2.root));
+    let vk_s2_root = vk_s2.root;
+    println!("Stage 2 fixed_vk_root={}", hex_encode(&vk_s2_root));
 
     let run_dev = fixture_mode == "dev16k" || fixture_mode == "both";
     let run_1m = fixture_mode == "1m" || fixture_mode == "both";
     assert!(run_dev || run_1m, "invalid --fixture `{fixture_mode}`");
 
-    let mut proof_sample_opt: Option<Stage3Proof> = None;
-    let mut proof_infos: Vec<serde_json::Value> = Vec::new();
-    let mut expected_s1_vk: Option<[u8; 32]> = None;
-    let mut dev_pub_in: Option<[[u64; 3]; 2]> = None;
-    let mut m1_pub_in: Option<[[u64; 3]; 2]> = None;
-
-    if run_dev {
-        let dev_bundle = run_stage1_and_stage2(
+    let dev_bundle = if run_dev {
+        Some(run_stage1_and_stage2(
             "dev16k",
             dev_dir.to_str().unwrap(),
             &s2_layout,
@@ -464,27 +456,13 @@ fn main() {
             &vk_s2,
             &s2_prog,
             c_stats.total_perms,
-        );
-        expected_s1_vk = Some(dev_bundle.expected_vk);
-        dev_pub_in = Some(dev_bundle.pub_in);
-        let out_path = out_dir_arg.join("s3_dev16k.bin");
-        let (info, ps) = prove_export_and_tamper_stage3(
-            "dev16k_jb100",
-            out_path.to_str().unwrap(),
-            &cfg_s3,
-            &s3_layout,
-            &vk_s3,
-            &p_fixed_s3,
-            &circuit,
-            vk_s2.root,
-            &dev_bundle,
-        );
-        proof_infos.push(info);
-        proof_sample_opt = Some(ps);
-    }
+        ))
+    } else {
+        None
+    };
 
-    if run_1m {
-        let m1_bundle = run_stage1_and_stage2(
+    let m1_bundle = if run_1m {
+        Some(run_stage1_and_stage2(
             "1m",
             m1_dir.to_str().unwrap(),
             &s2_layout,
@@ -492,7 +470,49 @@ fn main() {
             &vk_s2,
             &s2_prog,
             c_stats.total_perms,
+        ))
+    } else {
+        None
+    };
+
+    // Release Stage 2 Merkle tree before allocating Stage 3's domain0_log=31 fixed VK.
+    drop(vk_s2);
+    drop(p_fixed_s2);
+
+    let t_vk = Instant::now();
+    let vk_s3 = build_fixed_vk(&p_fixed_s3, &cfg_s3);
+    println!(
+        "Built Stage 3 fixed VK in {:.3}s: jb122_256x={}",
+        t_vk.elapsed().as_secs_f64(),
+        hex_encode(&vk_s3.root),
+    );
+
+    let mut proof_sample_opt: Option<Stage3Proof> = None;
+    let mut proof_infos: Vec<serde_json::Value> = Vec::new();
+    let mut expected_s1_vk: Option<[u8; 32]> = None;
+    let mut dev_pub_in: Option<[[u64; 3]; 2]> = None;
+    let mut m1_pub_in: Option<[[u64; 3]; 2]> = None;
+
+    if let Some(dev_bundle) = dev_bundle {
+        expected_s1_vk = Some(dev_bundle.expected_vk);
+        dev_pub_in = Some(dev_bundle.pub_in);
+        let out_path = out_dir_arg.join("s3_dev16k.bin");
+        let (info, ps) = prove_export_and_tamper_stage3(
+            "dev16k_jb122",
+            out_path.to_str().unwrap(),
+            &cfg_s3,
+            &s3_layout,
+            &vk_s3,
+            &p_fixed_s3,
+            &circuit,
+            vk_s2_root,
+            &dev_bundle,
         );
+        proof_infos.push(info);
+        proof_sample_opt = Some(ps);
+    }
+
+    if let Some(m1_bundle) = m1_bundle {
         if let Some(prev) = expected_s1_vk {
             assert_eq!(prev, m1_bundle.expected_vk);
         }
@@ -500,14 +520,14 @@ fn main() {
         m1_pub_in = Some(m1_bundle.pub_in);
         let out_path = out_dir_arg.join("s3_1m.bin");
         let (info, ps) = prove_export_and_tamper_stage3(
-            "1m_jb100",
+            "1m_jb122",
             out_path.to_str().unwrap(),
             &cfg_s3,
             &s3_layout,
             &vk_s3,
             &p_fixed_s3,
             &circuit,
-            vk_s2.root,
+            vk_s2_root,
             &m1_bundle,
         );
         proof_infos.push(info);
@@ -619,16 +639,17 @@ fn main() {
             "total_io_pack": c_stats.total_io_pack,
         },
         "expected_s3_root_fixed_hex": hex_encode(&vk_s3.root),
-        "expected_s2_root_fixed_hex": hex_encode(&vk_s2.root),
+        "expected_s2_root_fixed_hex": hex_encode(&vk_s2_root),
         "expected_s1_vk_digest_hex": hex_encode(&expected_s1_vk),
         "pub_in_dev16k_be32_hex": dev_pub_in.map(|p| [hex_encode(&f192_to_be32_bytes(p[0])), hex_encode(&f192_to_be32_bytes(p[1]))]),
         "pub_in_1m_be32_hex": m1_pub_in.map(|p| [hex_encode(&f192_to_be32_bytes(p[0])), hex_encode(&f192_to_be32_bytes(p[1]))]),
         "pub_in_dev16k_u64s": dev_pub_in,
         "pub_in_1m_u64s": m1_pub_in,
-        "schedule": whir_config_json("jb100_128x", &cfg_s3, vk_s3.root),
+        "schedule": whir_config_json("jb122_256x", &cfg_s3, vk_s3.root),
         "wire_sections": {
             "root_main_bytes": 32,
             "keccak_gkr_bytes": gkr_buf.len(),
+            "logup_nonce_bytes": 8,
             "root_aux_bytes": 32,
             "logup_gkr_bytes": lg_buf.len(),
             "table_sc_polys_bytes": MAX_TABLE_TAU * TABLE_SUMCHECK_STEP_DEG * 16,

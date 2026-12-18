@@ -1093,8 +1093,12 @@ fn eval_microvm_row_gb(gb: &mut GateBuilder, v: &[Wire], alpha_pows: &[Wire]) ->
     push_c!(gb, gb.mul(op_2138, u_rng));
     let u_ale = gb.affine(P128::ONE, in_a[2], P128::ZERO - P128::from_u64(U64_OP_ASSERT_LE));
     push_c!(gb, gb.mul(op_22, u_ale));
-    let u_1023 = gb.affine(P128::ONE, in_b[0], P128::ZERO - P128::from_u64(1023));
-    push_c!(gb, gb.mul(op_22, u_1023));
+    let u_max_perm = gb.affine(
+        P128::ONE,
+        in_b[0],
+        P128::ZERO - P128::from_u64((stage2_p128::keccak_gkr::N_PERMS - 1) as u64),
+    );
+    push_c!(gb, gb.mul(op_22, u_max_perm));
     push_c!(gb, gb.mul(op_22, out[0]));
 
     // SplitBitsR (23) & PackShiftR (24)
@@ -1763,8 +1767,8 @@ pub fn accumulate_s2_eval_terms_gb(
                 acc.const_terms.push((P128::NEG_ONE, gb.mul(wdb8_sw, pio)));
             }
             TableId::KeccakS2 => {
-                let eq_perm_out = eq_eval_gb(gb, &r_inst_out[0..PERM_VARS], &r_logup[5..15]);
-                let eq_perm_in = eq_eval_gb(gb, &r_inst_in[0..PERM_VARS], &r_logup[5..15]);
+                let eq_perm_out = eq_eval_gb(gb, &r_inst_out[0..PERM_VARS], &r_logup[5..5 + PERM_VARS]);
+                let eq_perm_in = eq_eval_gb(gb, &r_inst_in[0..PERM_VARS], &r_logup[5..5 + PERM_VARS]);
                 let eq_sub = eval_eq_lsb_gb(gb, &r_logup[0..5], gb.one);
                 let eq_seg_out = eval_eq_lsb_gb(gb, &r_inst_out[PERM_VARS..INST_VARS], gb.one);
                 let eq_seg_in = eval_eq_lsb_gb(gb, &r_inst_in[PERM_VARS..INST_VARS], gb.one);
@@ -1846,7 +1850,7 @@ pub fn accumulate_s2_eval_terms_gb(
                 seg_den_c_terms.push((P128::ZERO - P128::from_u64(SEP_KECCAK_IO), sw42));
                 let perm_eval = lin_sum(
                     gb,
-                    &(0..10).map(|b| (P128::from_u64(1u64 << b), r_logup[5 + b])).collect::<Vec<_>>(),
+                    &(0..PERM_VARS).map(|b| (P128::from_u64(1u64 << b), r_logup[5 + b])).collect::<Vec<_>>(),
                     P128::ZERO,
                 );
                 let is_out_eval = lin_sum(
@@ -2020,7 +2024,7 @@ pub fn accumulate_s2_eval_terms_gb(
                 seg_gamma_terms.push((P128::ONE, sw4));
                 seg_den_c_terms.push((P128::ZERO - P128::from_u64(SEP_XOR8), sw4));
                 acc.const_terms.push((
-                    P128::ZERO - (P128::from_u64(252) * p256 + P128::from_u64(252) * p65536),
+                    P128::ZERO - (P128::from_u64(248) * p256 + P128::from_u64(248) * p65536),
                     gb.mul(w_db[1], sw4),
                 ));
                 col_db[13].push((1, P128::ZERO - (P128::ONE + p256), sw4));

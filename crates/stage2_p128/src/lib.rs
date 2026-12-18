@@ -50,7 +50,7 @@ pub(crate) fn fixture_stage1(name: &str) -> ([u8; 32], [[u64; 3]; 2], Vec<u8>) {
             &exec,
             &expected_vk,
             pub_in,
-            stage1_bin::whir::Stage1WhirConfig::jb100(stage1_bin::layout::MAIN_LOG_VARS),
+            stage1_bin::whir::Stage1WhirConfig::jb124(stage1_bin::layout::MAIN_LOG_VARS),
         )
         .unwrap();
         let pub_u64 = [

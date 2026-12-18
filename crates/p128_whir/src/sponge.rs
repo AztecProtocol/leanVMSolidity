@@ -365,6 +365,116 @@ impl SpongeTranscript {
         }
     }
 
+    /// Verify one zero-XOR step absorbing `payload (<= 88 B, mult of 8) || nonce.to_le_bytes()`,
+    /// checking `out_lanes[4] & ((1 << pow_bits) - 1) == 0`, and returning two unbiased challenges
+    /// extracted from `out[64..96]` and `out[96..128]` (disjoint from `out_lanes[4]`).
+    pub fn step_absorb_and_pow_squeeze_2(
+        &mut self,
+        payload: &[u8],
+        nonce: u64,
+        pow_bits: usize,
+    ) -> Option<(P128, P128)> {
+        assert!(payload.len() <= 88 && payload.len() % 8 == 0);
+        assert!(pow_bits <= 64);
+        let mut buf = [0u8; 96];
+        buf[..payload.len()].copy_from_slice(payload);
+        buf[payload.len()..payload.len() + 8].copy_from_slice(&nonce.to_le_bytes());
+        let out = self.step_with_kind(&buf[..payload.len() + 8], KeccakEventKind::SpongePow);
+        if pow_bits > 0 {
+            let lane4 = u64::from_le_bytes(out[32..40].try_into().unwrap());
+            let mask = if pow_bits == 64 {
+                u64::MAX
+            } else {
+                (1u64 << pow_bits) - 1
+            };
+            if (lane4 & mask) != 0 {
+                return None;
+            }
+        }
+        Some((Self::extract_p128(&out, 1), Self::extract_p128(&out, 2)))
+    }
+
+    /// Grind `nonce: u64` for [`Self::step_absorb_and_pow_squeeze_2`], advancing `self.state`.
+    pub fn prove_step_absorb_and_pow_squeeze_2(
+        &mut self,
+        payload: &[u8],
+        pow_bits: usize,
+    ) -> (u64, P128, P128) {
+        assert!(payload.len() <= 88 && payload.len() % 8 == 0);
+        assert!(pow_bits <= 64);
+        if pow_bits == 0 {
+            let (c0, c1) = self
+                .step_absorb_and_pow_squeeze_2(payload, 0, 0)
+                .expect("pow_bits=0 always succeeds");
+            return (0, c0, c1);
+        }
+        let mask = if pow_bits == 64 {
+            u64::MAX
+        } else {
+            (1u64 << pow_bits) - 1
+        };
+        let n_lanes = payload.len() / 8;
+        let nonce_lane = 4 + n_lanes;
+        let mut template = [0u64; keccak256::STATE_LANES];
+        for i in 0..4 {
+            template[i] = u64::from_le_bytes(self.state[8 * i..8 * i + 8].try_into().unwrap());
+        }
+        for i in 0..n_lanes {
+            template[4 + i] =
+                u64::from_le_bytes(payload[8 * i..8 * i + 8].try_into().unwrap());
+        }
+        template[nonce_lane + 1] |= keccak256::PAD_FIRST as u64;
+        template[16] |= keccak256::END_BIT;
+
+        let task_chunk = 1u64 << 16;
+        let tasks_per_batch = if pow_bits <= 16 { 64u64 } else { 1024u64 };
+        let batch_span = tasks_per_batch * task_chunk;
+
+        let mut base = 0u64;
+        loop {
+            if let Some(found) = (0..tasks_per_batch).into_par_iter().find_map_any(|t| {
+                let start = base.saturating_add(t * task_chunk);
+                let end = start.saturating_add(task_chunk);
+                if start == end {
+                    return None;
+                }
+                keccak256::first_nonce(&template, nonce_lane, start..end, 4, mask)
+            }) {
+                let (c0, c1) = self
+                    .step_absorb_and_pow_squeeze_2(payload, found, pow_bits)
+                    .expect("first_nonce mismatch against step_absorb_and_pow_squeeze_2!");
+                return (found, c0, c1);
+            }
+            base = base
+                .checked_add(batch_span)
+                .expect("SpongeTranscript fused PoW nonce space exhausted");
+        }
+    }
+
+    /// Verify one zero-XOR step absorbing `payload || nonce.to_le_bytes()`, checking `pow_bits`
+    /// on `out_lanes[4]`, and returning 1 unbiased challenge from `out[64..96]`.
+    #[inline]
+    pub fn step_absorb_and_pow_squeeze_1(
+        &mut self,
+        payload: &[u8],
+        nonce: u64,
+        pow_bits: usize,
+    ) -> Option<P128> {
+        self.step_absorb_and_pow_squeeze_2(payload, nonce, pow_bits)
+            .map(|(c0, _)| c0)
+    }
+
+    /// Grind `nonce: u64` for [`Self::step_absorb_and_pow_squeeze_1`], advancing `self.state`.
+    #[inline]
+    pub fn prove_step_absorb_and_pow_squeeze_1(
+        &mut self,
+        payload: &[u8],
+        pow_bits: usize,
+    ) -> (u64, P128) {
+        let (nonce, c0, _) = self.prove_step_absorb_and_pow_squeeze_2(payload, pow_bits);
+        (nonce, c0)
+    }
+
     /// Squeeze `count` pairwise distinct query indices in `0..domain_leaves` (`power of two`),
     /// extracting up to `6` 64-bit indices per step from `out[32 + 16*j .. 40 + 16*j]` (`out[32..128]`),
     /// masked to `domain_leaves - 1`, deduplicating in squeeze order and stepping again if needed.

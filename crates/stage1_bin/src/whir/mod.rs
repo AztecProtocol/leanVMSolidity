@@ -47,17 +47,17 @@ pub struct Stage1WhirConfig {
 }
 
 impl Stage1WhirConfig {
-    /// 3-level 100-bit Proven Johnson-Bound schedule for `log_n = 23` with 4-ary Merkle trees:
+    /// 3-level >= 124-bit Proven BCHKS25 Johnson-Bound schedule for `log_n = 23` with 4-ary Merkle trees:
     /// `folds = [6, 5, 5]`, `log_inv_rates = [9, 13, 18]` (depths = `[26, 25, 25]`),
-    /// `queries = [16, 11, 8]`, `pow_bits = [30, 30, 29]`.
-    pub fn jb100(log_n: usize) -> Self {
+    /// `queries = [21, 15, 11]`, `pow_bits = [30, 30, 30]`.
+    pub fn jb124(log_n: usize) -> Self {
         assert_eq!(log_n, 23);
         Self {
             log_n,
             folds: vec![6, 5, 5],
             log_inv_rates: vec![9, 13, 18],
-            queries: vec![16, 11, 8],
-            pow_bits: vec![30, 30, 29],
+            queries: vec![21, 15, 11],
+            pow_bits: vec![30, 30, 30],
         }
     }
 
@@ -784,7 +784,7 @@ mod tests {
         let stack: Vec<F64> = (0..(1 << log_n)).map(|i| F64((i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))).collect();
         let vk = [5u8; 32];
         let pub_in = [F192::ONE, F192::Y];
-        for (name, cfg) in [("jb100", Stage1WhirConfig::jb100(log_n))] {
+        for (name, cfg) in [("jb124", Stage1WhirConfig::jb124(log_n))] {
             let mut ps = ProverTranscript::new(b"whir-23", &vk, &pub_in);
             let t0 = Instant::now();
             let comm = commit_stack(&mut ps, &stack, cfg.clone());

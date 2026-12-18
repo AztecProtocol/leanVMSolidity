@@ -23,11 +23,11 @@ pub const LOGUP_LEAVES: usize = 1 << LOGUP_DEPTH; // 33,554,432
 pub const MAX_TABLE_TAU: usize = 17;
 pub const TABLE_SUMCHECK_MAX_DEG: usize = 12;
 
-pub const VM_TOTAL_ROWS: usize = 278_528; // 2^17 + 2^17 + 2^14
+pub const VM_TOTAL_ROWS: usize = 327_680; // 2^17 + 2^17 + 2^16
 pub const MEM_INIT_TAU: usize = 13;
 pub const MEM_INIT_ROWS: usize = 1 << MEM_INIT_TAU; // 8,192
-pub const KECCAK_S2_TAU: usize = 15;
-pub const KECCAK_S2_ROWS: usize = 1 << KECCAK_S2_TAU; // 32,768
+pub const KECCAK_S2_TAU: usize = 16;
+pub const KECCAK_S2_ROWS: usize = 1 << KECCAK_S2_TAU; // 65,536
 
 // Fixed polynomial `P_FIXED_S2` (`2^18 = 262,144` cells), descending `tau` order (0 alignment waste):
 pub const FIXED_OFF_XOR8: usize = 0;         // 2^16 = 65,536
@@ -221,20 +221,20 @@ impl TableId {
             TableId::RedTopMult => &[8],
             TableId::FixedShiftMult => &[6],
             TableId::PubIoMult => &[4],
-            TableId::KeccakS2 => &[15],
-            TableId::MicroVm => &[17, 17, 14],               // 278,528 (cycles <= 264,322)
+            TableId::KeccakS2 => &[16],
+            TableId::MicroVm => &[17, 17, 16],               // 327,680 (cycles <= 327,680)
             TableId::MemInit => &[13],                     // 8,192
-            TableId::MemLog => &[17],                      // 131,072 (ops <= 116,916)
-            TableId::Clmul64 => &[16, 11],                 // 67,584  (dedup <= 65,250)
-            TableId::Xor64 => &[16, 12],                   // 69,632  (dedup <= 67,142)
-            TableId::F192Mul => &[13, 11],                 // 10,240  (calls <= 9,554)
-            TableId::F192MulEk => &[11, 10],               // 3,072   (dedup <= 2,842)
+            TableId::MemLog => &[17, 14],                  // 147,456 (ops <= 131,136)
+            TableId::Clmul64 => &[16, 14],                 // 81,920
+            TableId::Xor64 => &[16, 14],                   // 81,920  (dedup <= 72,953)
+            TableId::F192Mul => &[13, 12],                 // 12,288  (calls <= 10,077)
+            TableId::F192MulEk => &[12],                   // 4,096   (dedup <= 3,496)
             TableId::F192Sq => &[12, 11],                  // 6,144   (calls <= 5,894)
-            TableId::F64Mul => &[11],                      // 2,048   (calls <= 1,936)
-            TableId::F64Sq => &[14, 12],                   // 20,480  (dedup <= 18,142)
-            TableId::F64Reduce => &[13, 12],               // 12,288  (dedup <= 10,408)
-            TableId::U64Op => &[15, 13],                   // 40,960  (calls <= 37,255)
-            TableId::Shift64 => &[12, 11],                 // 6,144   (calls <= 4,996)
+            TableId::F64Mul => &[12],                      // 4,096   (calls <= 2,625)
+            TableId::F64Sq => &[14, 12],                   // 20,480  (dedup <= 18,296)
+            TableId::F64Reduce => &[14],                   // 16,384
+            TableId::U64Op => &[15, 14],                   // 49,152  (calls <= 43,352)
+            TableId::Shift64 => &[12, 11],                 // 6,144   (calls <= 5,352)
         }
     }
 }

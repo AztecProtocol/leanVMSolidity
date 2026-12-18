@@ -22,7 +22,7 @@ use primitives::field::F192;
 use verifier::keccak::{INPUT_WORDS, OUTPUT_WORDS};
 
 pub const STAGE1_DOMAIN: &[u8] = b"stage1_bin_v1";
-pub const MAX_STAGE1_KECCAKS: usize = 1024;
+pub const MAX_STAGE1_KECCAKS: usize = 2048;
 pub const TARGET_STAGE1_F192_MULS: usize = 4096;
 
 #[derive(Clone, Debug)]
@@ -51,7 +51,7 @@ fn config_id(cfg: &Stage1WhirConfig) -> u64 {
 
 fn config_from_id(id: u64) -> Result<Stage1WhirConfig, &'static str> {
     match id {
-        0 => Ok(Stage1WhirConfig::jb100(MAIN_LOG_VARS)),
+        0 => Ok(Stage1WhirConfig::jb124(MAIN_LOG_VARS)),
         _ => Err("unknown stage1 whir config id"),
     }
 }
@@ -337,7 +337,7 @@ mod e2e_tests {
             let exec = cpu_trace::execute(&prog, &witness, pub_in).unwrap();
             let exec_ms = t_exec.elapsed().as_secs_f64() * 1e3;
 
-            let cfg = Stage1WhirConfig::jb100(MAIN_LOG_VARS);
+            let cfg = Stage1WhirConfig::jb124(MAIN_LOG_VARS);
             let t_prove = Instant::now();
             let s1_proof = prove_stage1(&prog, &exec, &expected_vk, pub_in, cfg).expect("prove_stage1");
             let prove_ms = t_prove.elapsed().as_secs_f64() * 1e3;

@@ -1,10 +1,10 @@
 # LeanVM Post-Quantum EVM Verifier (3-Stage Recursive Wrapper)
 
-An end-to-end post-quantum SNARK wrapper that verifies a stock [leanEthereum/leanVM](https://github.com/leanEthereum/leanVM) proof (proving 1 million VM cycles across every LeanVM opcode) on Ethereum in **~5.19M transaction gas** (~**3.16M** execution gas) using **only Keccak-256 and `mulmod` modular arithmetic**.
+An end-to-end post-quantum SNARK wrapper that verifies a stock [leanEthereum/leanVM](https://github.com/leanEthereum/leanVM) proof (proving 1 million VM cycles across every LeanVM opcode) on Ethereum in **~5.83M transaction gas** (**~3.58M** execution gas) using **only Keccak-256 and `mulmod` modular arithmetic**.
 
-- **Post-quantum & transparent**: hash-based polynomial commitments (WHIR + GKR + LogUp), zero trusted setup, zero elliptic curves, zero pairings, zero precompiles (`0x05..0x08`), and zero Poseidon hashes.
-- **Proven Johnson Bound end-to-end**: every stage uses proven proximity parameters targeting 100+ bits of security with **no unproven list-decoding conjectures**.
-- **Strict EIP-170 compliant**: all 5 deployed verifier contracts are well below the 24,576-byte EVM code-size limit (largest module is 12,403 B).
+- **Post-quantum & transparent**: hash-based polynomial commitments (`[CWYZ26]` affine-combiner WHIR + GKR + LogUp), zero trusted setup, zero elliptic curves, zero pairings, zero precompiles (`0x05..0x08`), and zero Poseidon hashes.
+- **>= 122-bit proven round-by-round security over `P128`**: every stage uses proven proximity bounds with per-message Keccak-256 PoW grinding (matching the pre-#1160 `F128` leanVM `[CWYZ26]` Theorem 4.10 security model) with **no unproven list-decoding conjectures**.
+- **Strict EIP-170 compliant**: all 5 deployed verifier contracts are well below the 24,576-byte EVM code-size limit (largest module is `13,200 B`).
 
 ---
 
@@ -17,19 +17,19 @@ Because stock `leanVM` operates over binary fields (`GF(2^64)` / `GF(2^64)^3`), 
         │  189,232 B
         ▼
   Stage 1 (`stage1_bin` + `lean_agg`)
-        │  Binary-field VM (k = 23) + 4-ary Keccak WHIR (100-bit+ Proven Johnson Bound)
-        │  Proof: 88,584 B | 936 Keccak-256f calls | Prove: 44.39 s
+        │  Binary-field VM (k = 23) + 4-ary Keccak WHIR (>= 124-bit proven BCHKS25)
+        │  Proof: 107,464 B | 1,120 Keccak-256f calls | Prove: 29.67 s
         ▼
   Stage 2 (`stage2_p128`)
-        │  128-bit Solinas prime P128 Micro-VM (k = 26) + 4-ary Keccak WHIR (100-bit+ JB)
-        │  Proof: 299,222 B | 3,494 Keccak-256f calls | Prove: 84.31 s | Verify: 6.00 ms
+        │  128-bit Solinas prime P128 Micro-VM (k = 26) + 4-ary Keccak [CWYZ26] WHIR (>= 122-bit RBR, 32x)
+        │  Proof: 332,518 B | 3,829 Keccak-256f calls | Prove: 134.18 s | Verify: 11.83 ms
         ▼
   Stage 3 (`stage3_p128`)
-        │  Hand-compiled non-uniform circuit over P128 (k = 23, 190,855 gates, 128x WHIR)
-        │  Proof: 129,558 B | Prove: 26.09 s | Verify: 2.08 ms
+        │  Hand-compiled non-uniform circuit over P128 (k = 23, 211,675 gates, 256x [CWYZ26] WHIR, >= 122-bit RBR)
+        │  Proof: 145,686 B | Prove: 35.69 s | Verify: 1.81 ms
         ▼
   On-chain EVM Verifier (`contracts/src/Stage3Verifier.sol`)
-           Live Prague Anvil: 5,193,460 tx gas (3,161,642 exec gas)
+           Live Prague Anvil: 5,832,430 tx gas (3,584,060 exec gas)
 ```
 
 For full mathematical, layout, wire-format, and parameter details, see [docs/PROTOCOL.md](docs/PROTOCOL.md).
@@ -42,24 +42,24 @@ Measured on the 1M-cycle (`fixtures/stock_leanvm_1m_rate4`) and 16k-cycle (`fixt
 
 | Metric | `dev16k` Fixture | `1M` Cycles Fixture |
 |---|---:|---:|
-| Stage 1 Prove Time | 58.97 s | 44.39 s |
-| Stage 1 Proof Size / Keccak calls | 89,448 B / 945 | 88,584 B / 936 |
-| Stage 2 Prove Time / Verify Time | 91.62 s / 4.87 ms | 84.31 s / 6.00 ms |
-| Stage 2 Proof Size / Keccak perms | 299,222 B / 3,494 | 299,222 B / 3,494 |
-| Stage 3 Prove Time / Verify Time | 31.98 s / 1.88 ms | 26.09 s / 2.08 ms |
-| Stage 3 Proof Size | 129,366 B | 129,558 B |
-| **Total Prove Time (S1 + S2 + S3)** | **182.56 s** | **154.79 s** |
-| **EVM Execution Gas** | **3,155,772** | **3,161,642** |
-| **Prague Anvil Tx Gas (incl. EIP-7623 calldata)** | **5,184,940** | **5,193,460** |
+| Stage 1 Prove Time | 24.79 s | 29.67 s |
+| Stage 1 Proof Size / Keccak calls | 107,848 B / 1,124 | 107,464 B / 1,120 |
+| Stage 2 Prove Time / Verify Time | 121.81 s / 6.64 ms | 134.18 s / 11.83 ms |
+| Stage 2 Proof Size / Keccak perms | 332,518 B / 3,829 | 332,518 B / 3,829 |
+| Stage 3 Prove Time / Verify Time | 40.15 s / 1.74 ms | 35.69 s / 1.81 ms |
+| Stage 3 Proof Size | 145,494 B | 145,686 B |
+| **Total Prove Time (S1 + S2 + S3)** | **186.81 s** | **199.57 s** |
+| **EVM Execution Gas** | **3,586,522** | **3,584,060** |
+| **Prague Anvil Tx Gas (incl. EIP-7623 calldata)** | **5,825,500** | **5,832,430** |
 
 ### Deployed Contract Bytecode Sizes (Strict EIP-170)
 
 | Contract | Runtime Size | Initcode Size | Margin vs 24,576 B Limit |
 |---|---:|---:|---:|
+| `P128WhirModule` | 13,200 B | 13,226 B | 11,376 B |
 | `P128KeccakGkrModule` | 12,403 B | 12,429 B | 12,173 B |
-| `P128WhirModule` | 11,399 B | 11,425 B | 13,177 B |
 | `P128Stage3AirModule` | 10,013 B | 10,039 B | 14,563 B |
-| `Stage3Verifier` | 3,823 B | 4,084 B | 20,753 B |
+| `Stage3Verifier` | 3,936 B | 4,197 B | 20,640 B |
 | `P128LogUpGkrModule` | 2,137 B | 2,163 B | 22,439 B |
 
 ---
@@ -74,7 +74,7 @@ Measured on the 1M-cycle (`fixtures/stock_leanvm_1m_rate4`) and 16k-cycle (`fixt
 - `crates/stage2_p128` — P128 Micro-VM AIR (`k = 26`) verifying Stage 1 proofs.
 - `crates/stage3_p128` — Hand-rolled Stage 3 circuit (`VerifyS2Circuit`), Keccak-GKR, LogUp-GKR, AIR/WHIR prover/verifier, and the `prove_stage3` E2E binary.
 - `contracts/` — Foundry Solidity + inline Yul verifier (`P128Field`, `P128KeccakGkrModule`, `P128LogUpGkrModule`, `P128Stage3AirModule`, `P128WhirModule`, `Stage3Verifier`) and Foundry test suites.
-- `scripts/verify_anvil.py` — End-to-end Prague Anvil deployer, real-tx verifier, gas checker, and 13-case tamper test runner.
+- `scripts/verify_anvil.py` — End-to-end Prague Anvil deployer, real-tx verifier, gas checker, and 14-case tamper test runner.
 
 ---
 
@@ -85,7 +85,7 @@ Measured on the 1M-cycle (`fixtures/stock_leanvm_1m_rate4`) and 16k-cycle (`fixt
 - Rust (`stable` toolchain, e.g., `rustc >= 1.85`)
 - [Foundry](https://book.getfoundry.sh/) (`forge`, `anvil`, `cast`)
 - Python 3.10+
-- ~64–80 GiB RAM when generating both proofs end-to-end in a single process (due to the `2^30`-entry `P128` evaluation domains for Stage 2 and Stage 3).
+- ~72–96 GiB RAM when generating both proofs end-to-end in a single process (measured peak RSS: `71.5 GiB` for the `2^31`-entry `P128` evaluation domains for Stage 2 and Stage 3; Stage 2's tree is dropped before building Stage 3's fixed VK).
 
 Make sure submodules are initialized:
 
@@ -125,4 +125,4 @@ After running `prove_stage3 --out-dir artifacts` and `forge build`:
 python3 scripts/verify_anvil.py --artifacts-dir artifacts
 ```
 
-This deploys all 5 contracts to a fresh `anvil --hardfork prague` instance (without disabling EIP-170), submits real verification transactions for both `s3_dev16k.bin` and `s3_1m.bin`, asserts `gasUsed <= 6,000,000`, and verifies that 13 adversarial tamper mutations all revert.
+This deploys all 5 contracts to a fresh `anvil --hardfork prague` instance (without disabling EIP-170), submits real verification transactions for both `s3_dev16k.bin` and `s3_1m.bin`, asserts `gasUsed <= 6,500,000`, and verifies that 14 adversarial tamper mutations all revert.

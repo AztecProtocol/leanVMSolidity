@@ -64,7 +64,7 @@ contract P128Stage3E2ETest is Test {
         vm.expectRevert();
         verifier.verifyStage3(s3Fixed, s2Fixed, s1Vk, pub0, pub1 ^ 1, proof);
 
-        uint256[5] memory offs = [uint256(100), 14500, 27800, 30100, proof.length - 10];
+        uint256[6] memory offs = [uint256(100), 14048, 14508, 27808, 30108, proof.length - 10];
         for (uint256 i = 0; i < offs.length; i++) {
             bytes memory bad = abi.encodePacked(proof);
             bad[offs[i]] ^= 0x01;
@@ -74,10 +74,10 @@ contract P128Stage3E2ETest is Test {
     }
 
     function test_Stage3_Dev16k_And_Tampers() public {
-        _runFixtureAndTampers("s3_dev16k (JB100 128x)", DEV_PROOF_PATH, "pub_in_dev16k_be32_hex");
+        _runFixtureAndTampers("s3_dev16k (JB122 256x)", DEV_PROOF_PATH, "pub_in_dev16k_be32_hex");
     }
 
     function test_Stage3_1M_And_Tampers() public {
-        _runFixtureAndTampers("s3_1m (JB100 128x)", ONE_M_PROOF_PATH, "pub_in_1m_be32_hex");
+        _runFixtureAndTampers("s3_1m (JB122 256x)", ONE_M_PROOF_PATH, "pub_in_1m_be32_hex");
     }
 }

@@ -37,14 +37,14 @@ fn powers_of(r: P128, n: usize) -> Vec<P128> {
 
 pub const KECCAK_SEGMENTS: usize = 12;
 pub const KECCAK_STATES: usize = KECCAK_SEGMENTS + 1; // 13
-pub const N_PERMS: usize = 1024;
-pub const PERM_VARS: usize = 10;
+pub const N_PERMS: usize = 2048;
+pub const PERM_VARS: usize = 11;
 pub const SEG_VARS: usize = 4; // 12 segments padded to 16
-pub const INST_VARS: usize = PERM_VARS + SEG_VARS; // 14
-pub const N_INST: usize = 1 << INST_VARS; // 16,384
+pub const INST_VARS: usize = PERM_VARS + SEG_VARS; // 15
+pub const N_INST: usize = 1 << INST_VARS; // 32,768
 pub const Z_VARS: usize = 6; // 64 bits per lane
 pub const N_Z: usize = 1 << Z_VARS; // 64
-pub const TOTAL_GKR_VARS: usize = Z_VARS + INST_VARS; // 20
+pub const TOTAL_GKR_VARS: usize = Z_VARS + INST_VARS; // 21
 pub const ROUNDS_PER_SEG: usize = 24 / KECCAK_SEGMENTS; // 2
 
 pub const RC: [u64; 24] = [
@@ -2877,8 +2877,8 @@ mod tests {
         let t0 = Instant::now();
         let (proof, out_p) = prove_keccak_gkr(&s_states, &mut tr_p);
         let dt_p = t0.elapsed().as_secs_f64();
-        assert_eq!(proof.num_scalars(), 816);
-        assert_eq!(proof.encoded_len(), 13_056);
+        assert_eq!(proof.num_scalars(), 846);
+        assert_eq!(proof.encoded_len(), 13_536);
 
         let mut encoded = Vec::new();
         proof.encode_into(&mut encoded);
@@ -2894,7 +2894,7 @@ mod tests {
         assert_eq!(out_p, out_v);
         assert_eq!(tr_p.state, tr_v.state);
         println!(
-            "Keccak-GKR (1,024 perms, 20 vars): prove={dt_p:.4}s | verify={dt_v:.3}ms | scalars={} ({} B)",
+            "Keccak-GKR (2,048 perms, 21 vars): prove={dt_p:.4}s | verify={dt_v:.3}ms | scalars={} ({} B)",
             proof.num_scalars(),
             proof.encoded_len()
         );

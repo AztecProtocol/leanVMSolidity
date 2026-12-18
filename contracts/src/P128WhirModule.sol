@@ -3,12 +3,13 @@ pragma solidity ^0.8.28;
 
 import {P128Field} from "./P128Field.sol";
 
-/// @title P128WhirModule — Pure-Yul Batched 3-Poly Keccak-256 WHIR Verifier over P128
-/// @notice Stage 3 3-poly `[FIXED, MAIN, AUX]` verifier (`k = 23`, 100-bit+ Proven Johnson Bound `128x`):
+/// @title P128WhirModule — Pure-Yul Batched 3-Poly Keccak-256 `[CWYZ26]` WHIR Verifier over P128
+/// @notice Stage 3 3-poly `[FIXED, MAIN, AUX]` verifier (`k = 23`, `>= 122`-bit proven RBR `[CWYZ26]`, `256x`):
 ///         - `fold_0 = 3` (8 elems = 128 B LE leaf/poly), `fold_rest = 4` (16 elems = 256 B LE leaf)
-///         - `domain0Log = 30`, `domainReductions = [2, 2, 2, 2]`, `rest_rounds = 4`, `final_vars = 4`
-///         - `powBits = [26, 24, 24, 24, 24]`, `queries = [22, 18, 15, 12, 11]`
-///         - Ring buffers hold 64 slots (`queries[0] = 22 <= 64`).
+///         - `domain0Log = 31`, `domainReductions = [2, 2, 2, 2]`, `rest_rounds = 4`, `final_vars = 4`
+///         - `powBits = [28, 26, 26, 26, 26]`, `queries = [24, 20, 17, 14, 13]`
+///         - `foldGrindBits = 10`, `oodGrindBits = 18`, `batchGrindBits = 16`
+///         - Ring buffers hold 64 slots (`queries[0] = 24 <= 64`).
 contract P128WhirModule {
     uint256 internal constant P128 = 0xfffffffffffffffffffffff700000001;
     uint256 internal constant MASK64 = 0xffffffffffffffff;
@@ -33,6 +34,7 @@ contract P128WhirModule {
     uint256 internal constant OMEGA_25 = 0x9afd61b1d867ed5903c6ba5ef39ec39c;
     uint256 internal constant OMEGA_26 = 0x33b04f57d7c3a28197c5713f91fc052c;
     uint256 internal constant OMEGA_27 = 0x5b05822eb21eb75493ef7db1c4d914bb;
+    uint256 internal constant OMEGA_28 = 0x1fc239f94bf147b429feb024e9a26305;
 
     struct Whir3Config {
         uint8 numVars;
@@ -40,15 +42,21 @@ contract P128WhirModule {
         uint8[4] domainReductions;
         uint8[5] powBits;
         uint16[5] queries;
+        uint8 foldGrindBits;
+        uint8 oodGrindBits;
+        uint8 batchGrindBits;
     }
 
-    /// @notice Stage 3 100-bit+ Proven Johnson Bound (`k = 23`, `128x` initial blowup) WHIR config.
+    /// @notice Stage 3 `>= 122`-bit proven RBR `[CWYZ26]` (`k = 23`, `256x` initial blowup) WHIR config.
     function stage3Config() public pure returns (Whir3Config memory cfg) {
         cfg.numVars = 23;
-        cfg.domain0Log = 30;
+        cfg.domain0Log = 31;
         cfg.domainReductions = [uint8(2), 2, 2, 2];
-        cfg.powBits = [uint8(26), 24, 24, 24, 24];
-        cfg.queries = [uint16(22), 18, 15, 12, 11];
+        cfg.powBits = [uint8(28), 26, 26, 26, 26];
+        cfg.queries = [uint16(24), 20, 17, 14, 13];
+        cfg.foldGrindBits = 10;
+        cfg.oodGrindBits = 18;
+        cfg.batchGrindBits = 16;
     }
 
     function omegaOfOrder(uint256 orderLog) public pure returns (uint256) {
@@ -67,6 +75,7 @@ contract P128WhirModule {
         if (orderLog == 25) return OMEGA_25;
         if (orderLog == 26) return OMEGA_26;
         if (orderLog == 27) return OMEGA_27;
+        if (orderLog == 28) return OMEGA_28;
         revert P128Field.InvalidProof();
     }
 
@@ -115,20 +124,23 @@ contract P128WhirModule {
     uint256 internal constant CTX_NEXT_OOD = 0x1e0;
     uint256 internal constant CTX_NEXT_OOD_ANS = 0x200;
     uint256 internal constant CTX_NEXT_ROOT = 0x220;
-    uint256 internal constant CTX_FOLD_MSB = 0x240; // 4 words (128 B)
-    uint256 internal constant CTX_R_FINAL_MSB = 0x2c0; // 8 words (256 B)
-    uint256 internal constant CTX_R_ALL_MSB = 0x3c0; // 32 words (1024 B)
-    uint256 internal constant CTX_R_WHIR_MSB = 0x7c0; // 32 words (1024 B)
-    uint256 internal constant CTX_FINAL_COEFFS = 0xbc0; // 64 words (2048 B)
-    uint256 internal constant CTX_Q_IDX = 0x13c0; // 64 words (2048 B)
-    uint256 internal constant CTX_HASH0 = 0x1bc0; // 64 words (2048 B)
-    uint256 internal constant CTX_HASH1 = 0x23c0; // 64 words (2048 B)
-    uint256 internal constant CTX_HASH2 = 0x2bc0; // 64 words (2048 B)
-    uint256 internal constant CTX_STIR_VALS = 0x33c0; // 64 words (2048 B)
-    uint256 internal constant CTX_STIR_ZS = 0x3bc0; // 64 words (2048 B)
-    uint256 internal constant CTX_CLAIMS = 0x43c0; // 480 words (15360 B)
-    uint256 internal constant CTX_SCRATCH = 0x7fc0; // 8320 B (qb + st)
-    uint256 internal constant CTX_SIZE = 0xa060;
+    uint256 internal constant CTX_NEXT_COMB = 0x240;
+    uint256 internal constant CTX_FOLD_MSB = 0x260; // 4 words (128 B): alpha[0..fold] in LSB order
+    uint256 internal constant CTX_FOLD_BETA = 0x2e0; // 4 words (128 B): beta[0..fold] in LSB order
+    uint256 internal constant CTX_HIGH = 0x360; // 4 words (128 B): high[0..fold] in LSB order
+    uint256 internal constant CTX_R_FINAL_MSB = 0x3e0; // 8 words (256 B)
+    uint256 internal constant CTX_R_ALL_MSB = 0x4e0; // 32 words (1024 B)
+    uint256 internal constant CTX_R_WHIR_MSB = 0x8e0; // 32 words (1024 B)
+    uint256 internal constant CTX_FINAL_COEFFS = 0xce0; // 64 words (2048 B)
+    uint256 internal constant CTX_Q_IDX = 0x14e0; // 64 words (2048 B)
+    uint256 internal constant CTX_HASH0 = 0x1ce0; // 64 words (2048 B)
+    uint256 internal constant CTX_HASH1 = 0x24e0; // 64 words (2048 B)
+    uint256 internal constant CTX_HASH2 = 0x2ce0; // 64 words (2048 B)
+    uint256 internal constant CTX_STIR_VALS = 0x34e0; // 64 words (2048 B)
+    uint256 internal constant CTX_STIR_ZS = 0x3ce0; // 64 words (2048 B)
+    uint256 internal constant CTX_CLAIMS = 0x44e0; // 480 words (15360 B)
+    uint256 internal constant CTX_SCRATCH = 0x80e0; // 8320 B (qb + st)
+    uint256 internal constant CTX_SIZE = 0xa180;
 
     function _allocWhirCtx(uint256[] memory rEvalLsb, uint256 numVars) private pure returns (uint256 ctx) {
         assembly ("memory-safe") {
@@ -407,23 +419,141 @@ contract P128WhirModule {
         if (status != 0) revert P128Field.InvalidProof();
     }
 
+    function _computeZsPtr(uint256 eg, uint256 qPtr, uint256 qLen, uint256 zsOutPtr, uint256 tbl) private pure {
+        assembly ("memory-safe") {
+            mstore(tbl, 1)
+            let cur := 1
+            for { let k := 1 } lt(k, 16) { k := add(k, 1) } {
+                cur := mulmod(cur, eg, P128)
+                mstore(add(tbl, shl(5, k)), cur)
+            }
+            for { let qi := 0 } lt(qi, qLen) { qi := add(qi, 1) } {
+                let qOff := shl(5, qi)
+                let e := mload(add(qPtr, qOff))
+                let resZ := mload(add(tbl, shl(5, shr(24, e))))
+                for { let sh := 20 } gt(sh, 0) { sh := sub(sh, 4) } {
+                    if gt(resZ, 1) {
+                        resZ := mulmod(resZ, resZ, P128)
+                        resZ := mulmod(resZ, resZ, P128)
+                        resZ := mulmod(resZ, resZ, P128)
+                        resZ := mulmod(resZ, resZ, P128)
+                    }
+                    let nib := and(shr(sh, e), 15)
+                    if nib { resZ := mulmod(resZ, mload(add(tbl, shl(5, nib))), P128) }
+                }
+                if gt(resZ, 1) {
+                    resZ := mulmod(resZ, resZ, P128)
+                    resZ := mulmod(resZ, resZ, P128)
+                    resZ := mulmod(resZ, resZ, P128)
+                    resZ := mulmod(resZ, resZ, P128)
+                }
+                let nib0 := and(e, 15)
+                if nib0 { resZ := mulmod(resZ, mload(add(tbl, shl(5, nib0))), P128) }
+                mstore(add(zsOutPtr, qOff), resZ)
+            }
+        }
+    }
+
+    function _verifyAffineFoldBatchPtr(
+        uint256 ctx,
+        bytes32 state,
+        bytes calldata proof,
+        uint256 off,
+        uint256 rounds,
+        uint256 foldGrindBits,
+        uint256 curTarget,
+        uint256 rAllDst
+    ) private pure returns (uint256 nextTarget, bytes32 nextState, uint256 nextOff) {
+        nextTarget = curTarget;
+        nextState = state;
+        nextOff = off;
+        for (uint256 j = 0; j < rounds; j++) {
+            uint256 t0;
+            uint256 tA2;
+            uint256 tB;
+            uint256 tAB;
+            bool bad;
+            assembly ("memory-safe") {
+                let cd := add(proof.offset, nextOff)
+                let w0 := calldataload(cd)
+                let w1 := calldataload(add(cd, 32))
+                t0 := shr(128, w0)
+                tA2 := and(w0, MASK128)
+                tB := shr(128, w1)
+                tAB := and(w1, MASK128)
+                if iszero(and(and(lt(t0, P128), lt(tA2, P128)), and(lt(tB, P128), lt(tAB, P128)))) {
+                    bad := 1
+                }
+                if iszero(bad) {
+                    let buf := add(ctx, CTX_SCRATCH)
+                    mstore(buf, nextState)
+                    mstore(add(buf, 32), w0)
+                    mstore(add(buf, 64), w1)
+                    nextState := keccak256(buf, 96)
+                }
+            }
+            if (bad) revert P128Field.InvalidFieldElement();
+            nextOff += 64;
+            (nextState, nextOff) = P128Field.verifyPow(nextState, proof, nextOff, foldGrindBits);
+            uint256 alpha;
+            uint256 beta;
+            (alpha, nextState) = P128Field.squeezeScalar(nextState);
+            (beta, nextState) = P128Field.squeezeScalar(nextState);
+            assembly ("memory-safe") {
+                let tA := addmod(nextTarget, sub(P128, addmod(addmod(t0, t0, P128), tA2, P128)), P128)
+                let partA := mulmod(alpha, addmod(tA, mulmod(alpha, tA2, P128), P128), P128)
+                let partB := mulmod(beta, addmod(tB, mulmod(alpha, tAB, P128), P128), P128)
+                nextTarget := addmod(addmod(t0, partA, P128), partB, P128)
+                let jOff := shl(5, j)
+                mstore(add(add(ctx, CTX_FOLD_MSB), jOff), alpha)
+                mstore(add(add(ctx, CTX_FOLD_BETA), jOff), beta)
+                mstore(add(rAllDst, shl(5, sub(sub(rounds, 1), j))), alpha)
+            }
+        }
+    }
+
+    function _readAndAbsorbHighPtr(uint256 ctx, bytes32 state, bytes calldata proof, uint256 off, uint256 count)
+        private
+        pure
+        returns (bytes32 nextState, uint256 nextOff)
+    {
+        bool bad;
+        uint256 byteLen = count << 4;
+        assembly ("memory-safe") {
+            let cd := add(proof.offset, off)
+            let dst := add(ctx, CTX_HIGH)
+            let words := shr(1, add(count, 1))
+            for { let wi := 0 } lt(wi, words) { wi := add(wi, 1) } {
+                let w := calldataload(add(cd, shl(5, wi)))
+                let c0 := shr(128, w)
+                let c1 := and(w, MASK128)
+                if iszero(lt(c0, P128)) { bad := 1 break }
+                mstore(add(dst, shl(6, wi)), c0)
+                if lt(add(shl(1, wi), 1), count) {
+                    if iszero(lt(c1, P128)) { bad := 1 break }
+                    mstore(add(dst, add(shl(6, wi), 32)), c1)
+                }
+            }
+            if iszero(bad) {
+                let buf := add(ctx, CTX_SCRATCH)
+                mstore(buf, state)
+                calldatacopy(add(buf, 32), cd, byteLen)
+                nextState := keccak256(buf, add(32, byteLen))
+            }
+        }
+        if (bad) revert P128Field.InvalidFieldElement();
+        nextOff = off + byteLen;
+    }
+
     function _hashAndFold3R0Ptr(
+        uint256 ctx,
         bytes calldata proof,
         uint256 off,
         uint256 qLen,
-        uint256 qPtr,
         uint256 lam1,
         uint256 lam2,
-        uint256 foldPtr,
-        uint256 eg,
         uint256 ood1,
-        uint256 curOodAns,
-        uint256 h0Ptr,
-        uint256 h1Ptr,
-        uint256 h2Ptr,
-        uint256 valsPtr,
-        uint256 zsPtr,
-        uint256 scratch
+        uint256 curOodAns
     ) private pure returns (uint256 nextOff) {
         nextOff = off + qLen * 384;
         uint256 bad;
@@ -440,11 +570,19 @@ contract P128WhirModule {
                 a0 := shr(128, w)
                 a1 := and(w, MASK128)
             }
+            let valsPtr := add(ctx, CTX_STIR_VALS)
+            let zsPtr := add(ctx, CTX_STIR_ZS)
+            let h0Ptr := add(ctx, CTX_HASH0)
+            let h1Ptr := add(ctx, CTX_HASH1)
+            let h2Ptr := add(ctx, CTX_HASH2)
+            let scratch := add(ctx, CTX_SCRATCH)
+            let alphaPtr := add(ctx, CTX_FOLD_MSB)
+            let betaPtr := add(ctx, CTX_FOLD_BETA)
+            let highPtr := add(ctx, CTX_HIGH)
+            let mu := mload(add(ctx, CTX_CUR_VARS))
+
             mstore(valsPtr, curOodAns)
             mstore(zsPtr, ood1)
-            let f0 := mload(foldPtr)
-            let f1 := mload(add(foldPtr, 32))
-            let f2 := mload(add(foldPtr, 64))
             let cd := add(proof.offset, off)
             for { let qi := 0 } lt(qi, qLen) { qi := add(qi, 1) } {
                 calldatacopy(scratch, cd, 384)
@@ -453,6 +591,8 @@ contract P128WhirModule {
                 mstore(add(h1Ptr, qOff), keccak256(add(scratch, 128), 128))
                 mstore(add(h2Ptr, qOff), keccak256(add(scratch, 256), 128))
 
+                let z := mload(add(zsPtr, add(qOff, 32)))
+                let c0 := addmod(mload(alphaPtr), mulmod(mload(betaPtr), z, P128), P128)
                 let t0 := 0
                 let t1 := 0
                 let t2 := 0
@@ -471,9 +611,9 @@ contract P128WhirModule {
                         bad := 1
                         break
                     }
-                    let c0 := add(af0, add(mulmod(lam1, am0, P128), mulmod(lam2, ax0, P128)))
-                    let c1 := add(af1, add(mulmod(lam1, am1, P128), mulmod(lam2, ax1, P128)))
-                    let tv := add(c0, mulmod(f2, c1, P128))
+                    let e0 := add(af0, add(mulmod(lam1, am0, P128), mulmod(lam2, ax0, P128)))
+                    let e1 := add(af1, add(mulmod(lam1, am1, P128), mulmod(lam2, ax1, P128)))
+                    let tv := add(e0, mulmod(c0, e1, P128))
                     switch wi
                     case 0 { t0 := tv }
                     case 1 { t1 := tv }
@@ -481,58 +621,29 @@ contract P128WhirModule {
                     default { t3 := tv }
                 }
                 if bad { break }
-                let u0 := add(t0, mulmod(f1, t1, P128))
-                let u1 := add(t2, mulmod(f1, t3, P128))
-                let dstOff := add(qOff, 32)
-                mstore(add(valsPtr, dstOff), addmod(u0, mulmod(f0, u1, P128), P128))
+                let c1 := addmod(mload(add(alphaPtr, 32)), mulmod(mload(add(betaPtr, 32)), z, P128), P128)
+                let c2 := addmod(mload(add(alphaPtr, 64)), mulmod(mload(add(betaPtr, 64)), z, P128), P128)
+                let u0 := add(t0, mulmod(c1, t1, P128))
+                let u1 := add(t2, mulmod(c1, t3, P128))
+                let folded := addmod(u0, mulmod(c2, u1, P128), P128)
+                let zPow := z
+                for { let s := 0 } lt(s, mu) { s := add(s, 1) } {
+                    zPow := mulmod(zPow, zPow, P128)
+                }
+                let hVal := add(mload(add(highPtr, 32)), mulmod(mload(add(highPtr, 64)), z, P128))
+                hVal := addmod(mload(highPtr), mulmod(hVal, z, P128), P128)
+                mstore(add(valsPtr, add(qOff, 32)), addmod(folded, sub(P128, mulmod(zPow, hVal, P128)), P128))
                 cd := add(cd, 384)
-            }
-            if iszero(bad) {
-                let tbl := add(scratch, 512)
-                mstore(tbl, 1)
-                let cur := 1
-                for { let k := 1 } lt(k, 16) { k := add(k, 1) } {
-                    cur := mulmod(cur, eg, P128)
-                    mstore(add(tbl, shl(5, k)), cur)
-                }
-                for { let qi := 0 } lt(qi, qLen) { qi := add(qi, 1) } {
-                    let qOff := shl(5, qi)
-                    let e := mload(add(qPtr, qOff))
-                    let resZ := mload(add(tbl, shl(5, shr(24, e))))
-                    for { let sh := 20 } gt(sh, 0) { sh := sub(sh, 4) } {
-                        if gt(resZ, 1) {
-                            resZ := mulmod(resZ, resZ, P128)
-                            resZ := mulmod(resZ, resZ, P128)
-                            resZ := mulmod(resZ, resZ, P128)
-                            resZ := mulmod(resZ, resZ, P128)
-                        }
-                        let nib := and(shr(sh, e), 15)
-                        if nib { resZ := mulmod(resZ, mload(add(tbl, shl(5, nib))), P128) }
-                    }
-                    if gt(resZ, 1) {
-                        resZ := mulmod(resZ, resZ, P128)
-                        resZ := mulmod(resZ, resZ, P128)
-                        resZ := mulmod(resZ, resZ, P128)
-                        resZ := mulmod(resZ, resZ, P128)
-                    }
-                    let nib0 := and(e, 15)
-                    if nib0 { resZ := mulmod(resZ, mload(add(tbl, shl(5, nib0))), P128) }
-                    mstore(add(zsPtr, add(qOff, 32)), resZ)
-                }
             }
         }
         if (bad != 0) revert P128Field.InvalidFieldElement();
     }
 
-    function _hashAndFold16Ptr(
-        bytes calldata proof,
-        uint256 off,
-        uint256 qLen,
-        uint256 foldPtr,
-        uint256 hPtr,
-        uint256 valsOutPtr,
-        uint256 scratch
-    ) private pure returns (uint256 nextOff) {
+    function _hashAndFold16Ptr(uint256 ctx, bytes calldata proof, uint256 off, uint256 qLen)
+        private
+        pure
+        returns (uint256 nextOff)
+    {
         nextOff = off + qLen * 256;
         uint256 bad;
         assembly ("memory-safe") {
@@ -548,30 +659,50 @@ contract P128WhirModule {
                 a0 := shr(128, w)
                 a1 := and(w, MASK128)
             }
-            let cd := add(proof.offset, off)
+            let hPtr := add(ctx, CTX_HASH0)
+            let valsOutPtr := add(add(ctx, CTX_STIR_VALS), 32)
+            let zsPtr := add(add(ctx, CTX_STIR_ZS), 32)
+            let scratch := add(ctx, CTX_SCRATCH)
             let foldOut := add(scratch, 256)
+            let alphaPtr := add(ctx, CTX_FOLD_MSB)
+            let betaPtr := add(ctx, CTX_FOLD_BETA)
+            let highPtr := add(ctx, CTX_HIGH)
+            let mu := mload(add(ctx, CTX_CUR_VARS))
+            let cd := add(proof.offset, off)
+
             for { let qi := 0 } lt(qi, qLen) { qi := add(qi, 1) } {
                 calldatacopy(scratch, cd, 256)
-                mstore(add(hPtr, shl(5, qi)), keccak256(scratch, 256))
-                let f3 := mload(add(foldPtr, 96))
+                let qOff := shl(5, qi)
+                mstore(add(hPtr, qOff), keccak256(scratch, 256))
+                let z := mload(add(zsPtr, qOff))
+                let c0 := addmod(mload(alphaPtr), mulmod(mload(betaPtr), z, P128), P128)
                 for { let wi := 0 } lt(wi, 8) { wi := add(wi, 1) } {
                     let wOff := shl(5, wi)
                     let a0, a1 := bsw128x2(mload(add(scratch, wOff)))
                     if iszero(and(lt(a0, P128), lt(a1, P128))) { bad := 1 break }
-                    mstore(add(foldOut, wOff), add(a0, mulmod(f3, a1, P128)))
+                    mstore(add(foldOut, wOff), add(a0, mulmod(c0, a1, P128)))
                 }
                 if bad { break }
-                let f2 := mload(add(foldPtr, 64))
-                let f1 := mload(add(foldPtr, 32))
+                let c1 := addmod(mload(add(alphaPtr, 32)), mulmod(mload(add(betaPtr, 32)), z, P128), P128)
+                let c2 := addmod(mload(add(alphaPtr, 64)), mulmod(mload(add(betaPtr, 64)), z, P128), P128)
+                let c3 := addmod(mload(add(alphaPtr, 96)), mulmod(mload(add(betaPtr, 96)), z, P128), P128)
                 let b0 := add(
-                    add(mload(foldOut), mulmod(f2, mload(add(foldOut, 32)), P128)),
-                    mulmod(f1, add(mload(add(foldOut, 64)), mulmod(f2, mload(add(foldOut, 96)), P128)), P128)
+                    add(mload(foldOut), mulmod(c1, mload(add(foldOut, 32)), P128)),
+                    mulmod(c2, add(mload(add(foldOut, 64)), mulmod(c1, mload(add(foldOut, 96)), P128)), P128)
                 )
                 let b1 := add(
-                    add(mload(add(foldOut, 128)), mulmod(f2, mload(add(foldOut, 160)), P128)),
-                    mulmod(f1, add(mload(add(foldOut, 192)), mulmod(f2, mload(add(foldOut, 224)), P128)), P128)
+                    add(mload(add(foldOut, 128)), mulmod(c1, mload(add(foldOut, 160)), P128)),
+                    mulmod(c2, add(mload(add(foldOut, 192)), mulmod(c1, mload(add(foldOut, 224)), P128)), P128)
                 )
-                mstore(add(valsOutPtr, shl(5, qi)), addmod(b0, mulmod(mload(foldPtr), b1, P128), P128))
+                let folded := addmod(b0, mulmod(c3, b1, P128), P128)
+                let zPow := z
+                for { let s := 0 } lt(s, mu) { s := add(s, 1) } {
+                    zPow := mulmod(zPow, zPow, P128)
+                }
+                let hVal := add(mload(add(highPtr, 64)), mulmod(mload(add(highPtr, 96)), z, P128))
+                hVal := add(mload(add(highPtr, 32)), mulmod(hVal, z, P128))
+                hVal := addmod(mload(highPtr), mulmod(hVal, z, P128), P128)
+                mstore(add(valsOutPtr, qOff), addmod(folded, sub(P128, mulmod(zPow, hVal, P128)), P128))
                 cd := add(cd, 256)
             }
         }
@@ -591,10 +722,11 @@ contract P128WhirModule {
     ) internal pure returns (uint256 nextOff) {
         uint256 numVars = cfg.numVars;
         if (numVars < 20 || numVars > 25 || rEvalLsb.length != numVars) revert P128Field.InvalidProof();
-        if (cfg.domain0Log < numVars + 4 || cfg.domain0Log > 30) revert P128Field.InvalidProof();
+        if (cfg.domain0Log < numVars + 4 || cfg.domain0Log > 31) revert P128Field.InvalidProof();
 
         uint256 ctx = _allocWhirCtx(rEvalLsb, numVars);
 
+        (state, off) = P128Field.verifyPow(state, proof, off, cfg.oodGrindBits);
         uint256 ood0;
         (ood0, state) = P128Field.squeezeScalar(state);
 
@@ -609,6 +741,7 @@ contract P128WhirModule {
             state = P128Field.absorbCalldataRange(state, proof, oodOff, 3);
         }
 
+        (state, off) = P128Field.verifyPow(state, proof, off, cfg.batchGrindBits);
         uint256 lam1;
         uint256 comb0;
         (lam1, state) = P128Field.squeezeScalar(state);
@@ -632,29 +765,29 @@ contract P128WhirModule {
             mstore(add(pCl, 32), ood0)
             mstore(add(pCl, 64), 1)
             mstore(add(ctx, CTX_NUM_CLAIMS), 1)
+            mstore(add(ctx, CTX_CUR_VARS), sub(numVars, FOLD_0))
         }
 
-        (curTarget, state, off) = P128Field.verifySumcheckDeg2BatchPtr(state, proof, off, FOLD_0, curTarget, ctx + CTX_FOLD_MSB);
-        assembly ("memory-safe") {
-            let fPtr := add(ctx, CTX_FOLD_MSB)
-            let a := mload(fPtr)
-            let b := mload(add(fPtr, 32))
-            let c := mload(add(fPtr, 64))
-            mstore(fPtr, c)
-            mstore(add(fPtr, 64), a)
-            let dst := add(add(ctx, CTX_R_ALL_MSB), shl(5, sub(numVars, FOLD_0)))
-            mstore(dst, c)
-            mstore(add(dst, 32), b)
-            mstore(add(dst, 64), a)
-        }
+        (curTarget, state, off) = _verifyAffineFoldBatchPtr(
+            ctx,
+            state,
+            proof,
+            off,
+            FOLD_0,
+            cfg.foldGrindBits,
+            curTarget,
+            ctx + CTX_R_ALL_MSB + ((numVars - FOLD_0) << 5)
+        );
+        (state, off) = _readAndAbsorbHighPtr(ctx, state, proof, off, FOLD_0);
 
         bytes32 curRoot;
+        uint256 ood1;
         uint256 curOodAns;
         (curRoot, off) = P128Field.readBytes32(proof, off);
-        (curOodAns, off) = P128Field.readScalar(proof, off);
         state = P128Field.absorbBytes32(state, curRoot);
-        uint256 ood1;
+        (state, off) = P128Field.verifyPow(state, proof, off, cfg.oodGrindBits);
         (ood1, state) = P128Field.squeezeScalar(state);
+        (curOodAns, off) = P128Field.readScalar(proof, off);
         state = P128Field.absorbScalar(state, curOodAns);
 
         (state, off) = P128Field.verifyPow(state, proof, off, cfg.powBits[0]);
@@ -662,25 +795,11 @@ contract P128WhirModule {
         uint256 d0 = uint256(cfg.domain0Log) - FOLD_0;
         uint256 qLen;
         (qLen, state) = _squeezeQueryIndicesPtr(state, cfg.queries[0], 1 << d0, ctx + CTX_Q_IDX);
+        uint256 nextCombR;
+        (nextCombR, state) = P128Field.squeezeScalar(state);
 
-        off = _hashAndFold3R0Ptr(
-            proof,
-            off,
-            qLen,
-            ctx + CTX_Q_IDX,
-            lam1,
-            lam2,
-            ctx + CTX_FOLD_MSB,
-            omegaOfOrder(d0),
-            ood1,
-            curOodAns,
-            ctx + CTX_HASH0,
-            ctx + CTX_HASH1,
-            ctx + CTX_HASH2,
-            ctx + CTX_STIR_VALS,
-            ctx + CTX_STIR_ZS,
-            ctx + CTX_SCRATCH
-        );
+        _computeZsPtr(omegaOfOrder(d0), ctx + CTX_Q_IDX, qLen, ctx + CTX_STIR_ZS + 32, ctx + CTX_SCRATCH);
+        off = _hashAndFold3R0Ptr(ctx, proof, off, qLen, lam1, lam2, ood1, curOodAns);
         off = _verifyMulti3Ptr(
             expectedRootFixed,
             rootMain,
@@ -707,7 +826,10 @@ contract P128WhirModule {
             | (uint256(cfg.queries[1]) << 64)
             | (uint256(cfg.queries[2]) << 72)
             | (uint256(cfg.queries[3]) << 80)
-            | (uint256(cfg.queries[4]) << 88);
+            | (uint256(cfg.queries[4]) << 88)
+            | (uint256(cfg.foldGrindBits) << 96)
+            | (uint256(cfg.oodGrindBits) << 104)
+            | (uint256(cfg.batchGrindBits) << 112);
 
         uint256 dom1 = uint256(cfg.domain0Log) - uint256(cfg.domainReductions[0]);
         assembly ("memory-safe") {
@@ -720,6 +842,7 @@ contract P128WhirModule {
             mstore(add(ctx, CTX_CUR_TARGET), curTarget)
             mstore(add(ctx, CTX_COMB0), comb0)
             mstore(add(ctx, CTX_CUR_ROOT), curRoot)
+            mstore(add(ctx, CTX_NEXT_COMB), nextCombR)
             mstore(add(ctx, CTX_N_PREV), add(1, qLen))
         }
         nextOff = _verifyRestAndFinalCtx(ctx, proof);
@@ -730,12 +853,17 @@ contract P128WhirModule {
         bytes32 state;
         uint256 off;
         uint256 curTarget;
+        uint256 foldGrindBits;
+        uint256 oodGrindBits;
         assembly ("memory-safe") {
             let numVars := mload(add(ctx, CTX_NUM_VARS))
             restRounds := mload(add(ctx, CTX_REST_ROUNDS))
             state := mload(add(ctx, CTX_STATE))
             off := mload(add(ctx, CTX_OFF))
             curTarget := mload(add(ctx, CTX_CUR_TARGET))
+            let schedPack := mload(add(ctx, CTX_SCHED_PACK))
+            foldGrindBits := and(shr(96, schedPack), 0xff)
+            oodGrindBits := and(shr(104, schedPack), 0xff)
             let curVars := sub(numVars, FOLD_0)
             let finalVars := sub(curVars, mul(restRounds, FOLD_REST))
             mstore(add(ctx, CTX_CUR_VARS), curVars)
@@ -746,9 +874,8 @@ contract P128WhirModule {
         for (uint256 roundI = 0; roundI < restRounds; roundI++) {
             {
                 bool tooMany;
-                uint256 rComb;
-                (rComb, state) = P128Field.squeezeScalar(state);
                 assembly ("memory-safe") {
+                    let rComb := mload(add(ctx, CTX_NEXT_COMB))
                     let numClaims := mload(add(ctx, CTX_NUM_CLAIMS))
                     let nPrev := mload(add(ctx, CTX_N_PREV))
                     if gt(add(numClaims, nPrev), 160) {
@@ -777,35 +904,26 @@ contract P128WhirModule {
                 if (tooMany) revert P128Field.InvalidProof();
             }
 
-            (curTarget, state, off) =
-                P128Field.verifySumcheckDeg2BatchPtr(state, proof, off, FOLD_REST, curTarget, ctx + CTX_FOLD_MSB);
+            uint256 rAllDst;
             assembly ("memory-safe") {
                 let curVars := sub(mload(add(ctx, CTX_CUR_VARS)), FOLD_REST)
                 mstore(add(ctx, CTX_CUR_VARS), curVars)
-                let fPtr := add(ctx, CTX_FOLD_MSB)
-                let a := mload(fPtr)
-                let b := mload(add(fPtr, 32))
-                let c := mload(add(fPtr, 64))
-                let d := mload(add(fPtr, 96))
-                mstore(fPtr, d)
-                mstore(add(fPtr, 32), c)
-                mstore(add(fPtr, 64), b)
-                mstore(add(fPtr, 96), a)
-                let dst := add(add(ctx, CTX_R_ALL_MSB), shl(5, curVars))
-                mstore(dst, d)
-                mstore(add(dst, 32), c)
-                mstore(add(dst, 64), b)
-                mstore(add(dst, 96), a)
+                rAllDst := add(add(ctx, CTX_R_ALL_MSB), shl(5, curVars))
             }
+            (curTarget, state, off) = _verifyAffineFoldBatchPtr(
+                ctx, state, proof, off, FOLD_REST, foldGrindBits, curTarget, rAllDst
+            );
+            (state, off) = _readAndAbsorbHighPtr(ctx, state, proof, off, FOLD_REST);
 
             if (roundI + 1 < restRounds) {
                 bytes32 nextRoot;
-                uint256 nextOodAns;
                 uint256 nextOod;
+                uint256 nextOodAns;
                 (nextRoot, off) = P128Field.readBytes32(proof, off);
-                (nextOodAns, off) = P128Field.readScalar(proof, off);
                 state = P128Field.absorbBytes32(state, nextRoot);
+                (state, off) = P128Field.verifyPow(state, proof, off, oodGrindBits);
                 (nextOod, state) = P128Field.squeezeScalar(state);
+                (nextOodAns, off) = P128Field.readScalar(proof, off);
                 state = P128Field.absorbScalar(state, nextOodAns);
                 assembly ("memory-safe") {
                     mstore(add(ctx, CTX_NEXT_ROOT), nextRoot)
@@ -858,15 +976,15 @@ contract P128WhirModule {
 
                 uint256 qLen;
                 (qLen, state) = _squeezeQueryIndicesPtr(state, qCnt, 1 << subDomLog, ctx + CTX_Q_IDX);
-                off = _hashAndFold16Ptr(
-                    proof,
-                    off,
-                    qLen,
-                    ctx + CTX_FOLD_MSB,
-                    ctx + CTX_HASH0,
-                    ctx + CTX_STIR_VALS + 32,
-                    ctx + CTX_SCRATCH
-                );
+                if (roundI + 1 < restRounds) {
+                    uint256 nextCombR;
+                    (nextCombR, state) = P128Field.squeezeScalar(state);
+                    assembly ("memory-safe") {
+                        mstore(add(ctx, CTX_NEXT_COMB), nextCombR)
+                    }
+                }
+                _computeZsPtr(omegaOfOrder(subDomLog), ctx + CTX_Q_IDX, qLen, ctx + CTX_STIR_ZS + 32, ctx + CTX_SCRATCH);
+                off = _hashAndFold16Ptr(ctx, proof, off, qLen);
                 {
                     bytes32 curRoot;
                     assembly ("memory-safe") { curRoot := mload(add(ctx, CTX_CUR_ROOT)) }
@@ -875,44 +993,10 @@ contract P128WhirModule {
                     );
                 }
 
-                uint256 eg = omegaOfOrder(subDomLog);
                 if (roundI + 1 < restRounds) {
                     assembly ("memory-safe") {
-                        let tbl := add(ctx, CTX_SCRATCH)
-                        mstore(tbl, 1)
-                        let cur := 1
-                        for { let k := 1 } lt(k, 16) { k := add(k, 1) } {
-                            cur := mulmod(cur, eg, P128)
-                            mstore(add(tbl, shl(5, k)), cur)
-                        }
-                        let pZs := add(ctx, add(CTX_STIR_ZS, 32))
-                        let pQ := add(ctx, CTX_Q_IDX)
                         mstore(add(ctx, CTX_STIR_VALS), mload(add(ctx, CTX_NEXT_OOD_ANS)))
                         mstore(add(ctx, CTX_STIR_ZS), mload(add(ctx, CTX_NEXT_OOD)))
-                        for { let qi := 0 } lt(qi, qLen) { qi := add(qi, 1) } {
-                            let qib := shl(5, qi)
-                            let e := mload(add(pQ, qib))
-                            let resZ := mload(add(tbl, shl(5, shr(24, e))))
-                            for { let sh := 20 } gt(sh, 0) { sh := sub(sh, 4) } {
-                                if gt(resZ, 1) {
-                                    resZ := mulmod(resZ, resZ, P128)
-                                    resZ := mulmod(resZ, resZ, P128)
-                                    resZ := mulmod(resZ, resZ, P128)
-                                    resZ := mulmod(resZ, resZ, P128)
-                                }
-                                let nib := and(shr(sh, e), 15)
-                                if nib { resZ := mulmod(resZ, mload(add(tbl, shl(5, nib))), P128) }
-                            }
-                            if gt(resZ, 1) {
-                                resZ := mulmod(resZ, resZ, P128)
-                                resZ := mulmod(resZ, resZ, P128)
-                                resZ := mulmod(resZ, resZ, P128)
-                                resZ := mulmod(resZ, resZ, P128)
-                            }
-                            let nib0 := and(e, 15)
-                            if nib0 { resZ := mulmod(resZ, mload(add(tbl, shl(5, nib0))), P128) }
-                            mstore(add(pZs, qib), resZ)
-                        }
                         mstore(add(ctx, CTX_N_PREV), add(1, qLen))
                         mstore(add(ctx, CTX_CUR_ROOT), mload(add(ctx, CTX_NEXT_ROOT)))
                         let schedPack := mload(add(ctx, CTX_SCHED_PACK))
@@ -922,40 +1006,13 @@ contract P128WhirModule {
                 } else {
                     bool badQuery;
                     assembly ("memory-safe") {
-                        let tbl := add(ctx, CTX_SCRATCH)
-                        mstore(tbl, 1)
-                        let cur := 1
-                        for { let k := 1 } lt(k, 16) { k := add(k, 1) } {
-                            cur := mulmod(cur, eg, P128)
-                            mstore(add(tbl, shl(5, k)), cur)
-                        }
                         let pVals := add(ctx, add(CTX_STIR_VALS, 32))
-                        let pQ := add(ctx, CTX_Q_IDX)
+                        let pZs := add(ctx, add(CTX_STIR_ZS, 32))
                         let cStart := add(ctx, CTX_FINAL_COEFFS)
                         let cLast := add(cStart, shl(5, sub(mload(add(ctx, CTX_FINAL_LEN)), 1)))
                         for { let qi := 0 } lt(qi, qLen) { qi := add(qi, 1) } {
                             let qib := shl(5, qi)
-                            let e := mload(add(pQ, qib))
-                            let z0 := mload(add(tbl, shl(5, shr(24, e))))
-                            for { let sh := 20 } gt(sh, 0) { sh := sub(sh, 4) } {
-                                if gt(z0, 1) {
-                                    z0 := mulmod(z0, z0, P128)
-                                    z0 := mulmod(z0, z0, P128)
-                                    z0 := mulmod(z0, z0, P128)
-                                    z0 := mulmod(z0, z0, P128)
-                                }
-                                let nib := and(shr(sh, e), 15)
-                                if nib { z0 := mulmod(z0, mload(add(tbl, shl(5, nib))), P128) }
-                            }
-                            if gt(z0, 1) {
-                                z0 := mulmod(z0, z0, P128)
-                                z0 := mulmod(z0, z0, P128)
-                                z0 := mulmod(z0, z0, P128)
-                                z0 := mulmod(z0, z0, P128)
-                            }
-                            let nib0 := and(e, 15)
-                            if nib0 { z0 := mulmod(z0, mload(add(tbl, shl(5, nib0))), P128) }
-
+                            let z0 := mload(add(pZs, qib))
                             let rhs := mload(cLast)
                             for { let pC := sub(cLast, 32) } iszero(lt(pC, cStart)) { pC := sub(pC, 32) } {
                                 rhs := add(mload(pC), mulmod(rhs, z0, P128))

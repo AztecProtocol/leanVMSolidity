@@ -18,7 +18,7 @@ use crate::clmul_tables::{
     build_stage2_witness,
 };
 use crate::keccak_gkr::{
-    INST_VARS, KECCAK_SEGMENTS, KeccakGkrOutput, KeccakGkrProof, PERM_VARS, Z_VARS,
+    INST_VARS, KECCAK_SEGMENTS, KeccakGkrOutput, KeccakGkrProof, N_PERMS, PERM_VARS, Z_VARS,
     prove_keccak_gkr, verify_keccak_gkr,
 };
 use crate::layout::{
@@ -56,10 +56,13 @@ const SHIFT64_CONSTR_COLS_48: [usize; 48] = [
     26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 51, 52, 53, 54, 55, 56, 57,
 ];
 
+pub const STAGE2_LOGUP_GRIND_BITS: usize = 20;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stage2Proof {
     pub root_main: [u8; 32],
     pub keccak_gkr: KeccakGkrProof,
+    pub logup_nonce: u64,
     pub root_aux: [u8; 32],
     pub logup_gkr: LogUpGkrProof,
     pub table_sc_polys: Vec<[P128; TABLE_SUMCHECK_STEP_DEG]>, // 17 * 13 scalars
@@ -110,6 +113,7 @@ impl Stage2Proof {
     pub fn encode_into(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.root_main);
         self.keccak_gkr.encode_into(out);
+        out.extend_from_slice(&self.logup_nonce.to_le_bytes());
         out.extend_from_slice(&self.root_aux);
         self.logup_gkr.encode_into(out);
         for p in &self.table_sc_polys {
@@ -163,6 +167,11 @@ impl Stage2Proof {
         let root_main = read_b32(&mut off)?;
         let (keccak_gkr, k_len) = KeccakGkrProof::decode_from(&data[off..])?;
         off += k_len;
+        if off + 8 > data.len() {
+            return Err("EOF reading logup_nonce");
+        }
+        let logup_nonce = u64::from_le_bytes(data[off..off + 8].try_into().unwrap());
+        off += 8;
         let root_aux = read_b32(&mut off)?;
         let (logup_gkr, l_len) = LogUpGkrProof::decode_from(LOGUP_DEPTH, &data[off..])?;
         off += l_len;
@@ -195,6 +204,7 @@ impl Stage2Proof {
             Self {
                 root_main,
                 keccak_gkr,
+                logup_nonce,
                 root_aux,
                 logup_gkr,
                 table_sc_polys,
@@ -226,6 +236,10 @@ impl Stage2Proof {
         let s1 = buf.len();
         self.keccak_gkr.encode_into(&mut buf);
         push_span("keccak_gkr", s1, buf.len());
+
+        let sn = buf.len();
+        buf.extend_from_slice(&self.logup_nonce.to_le_bytes());
+        push_span("logup_nonce", sn, buf.len());
 
         let s2 = buf.len();
         buf.extend_from_slice(&self.root_aux);
@@ -762,7 +776,7 @@ fn eval_microvm_row(v: &[P128], alpha_pows: &[P128]) -> P128 {
     push_c!(op_19 * (in_a[2] - P128::from_u64(U64_OP_CMPLT)));
     push_c!((op_21 + op_38) * (in_a[2] - P128::from_u64(U64_OP_RANGE)));
     push_c!(op_22 * (in_a[2] - P128::from_u64(U64_OP_ASSERT_LE)));
-    push_c!(op_22 * (in_b[0] - P128::from_u64(1023)));
+    push_c!(op_22 * (in_b[0] - P128::from_u64((N_PERMS - 1) as u64)));
     push_c!(op_22 * out[0]);
 
     // SplitBitsR (23) & PackShiftR (24)
@@ -1452,8 +1466,8 @@ pub fn build_logup_leaves(
                     ln[4][lr] = act;
                     ld[4][lr] = xor8_tuple(
                         p_main[cols[13] + r],
-                        p_main[cols[13] + r] + P128::from_u64(252),
-                        P128::from_u64(252),
+                        p_main[cols[13] + r] + P128::from_u64(248),
+                        P128::from_u64(248),
                     );
                 }
             }
@@ -3002,8 +3016,8 @@ fn accumulate_eval_terms<A: EvalAccumulator>(
             }
             TableId::KeccakS2 => {
                 // Leaves 0..42: `AuxKeccakU16` chunks
-                let eq_perm_out = eq_eval(&gkr_out.r_inst_out[0..PERM_VARS], &r_logup[5..15]);
-                let eq_perm_in = eq_eval(&gkr_out.r_inst_in[0..PERM_VARS], &r_logup[5..15]);
+                let eq_perm_out = eq_eval(&gkr_out.r_inst_out[0..PERM_VARS], &r_logup[5..5 + PERM_VARS]);
+                let eq_perm_in = eq_eval(&gkr_out.r_inst_in[0..PERM_VARS], &r_logup[5..5 + PERM_VARS]);
                 let eq_sub = eval_eq_lsb(&r_logup[0..5], P128::ONE);
                 for c in 0..KECCAK_IO_CHUNKS {
                     let sw = sw_vec[c];
@@ -3058,7 +3072,7 @@ fn accumulate_eval_terms<A: EvalAccumulator>(
                 let wd42 = w_den * sw42;
                 col_w[42] -= wn42;
                 acc.add_const(wd42 * (gamma - P128::from_u64(SEP_KECCAK_IO)));
-                let perm_eval = (0..10)
+                let perm_eval = (0..PERM_VARS)
                     .map(|b| P128::from_u64(1u64 << b) * r_logup[5 + b])
                     .fold(P128::ZERO, |a, b| a + b);
                 acc.add_const(P128::ZERO - wd42 * beta * perm_eval);
@@ -3209,7 +3223,7 @@ fn accumulate_eval_terms<A: EvalAccumulator>(
 
                 let (wn4, wd4) = (w_num * sw_vec[4], w_den * sw_vec[4]);
                 col_w[0] += wn4;
-                acc.add_const(wd4 * (gamma - P128::from_u64(SEP_XOR8) - beta * (P128::from_u64(252) * p256 + P128::from_u64(252) * p65536)));
+                acc.add_const(wd4 * (gamma - P128::from_u64(SEP_XOR8) - beta * (P128::from_u64(248) * p256 + P128::from_u64(248) * p65536)));
                 col_w[13] -= wd4 * beta * (P128::ONE + p256);
             }
             TableId::Clmul64 => {
@@ -3968,7 +3982,8 @@ pub fn prove_stage2(
     let (keccak_gkr, gkr_out) = prove_keccak_gkr(&wit.s_states, &mut sp);
     timings.keccak_gkr_secs = t2.elapsed().as_secs_f64();
 
-    let [gamma, beta, _] = sp.step_squeeze_3();
+    let (logup_nonce, gamma, beta) =
+        sp.prove_step_absorb_and_pow_squeeze_2(&[], STAGE2_LOGUP_GRIND_BITS);
 
     let t3 = Instant::now();
     let (p_aux, ..) = build_aux_poly(&wit.s_states, &gkr_out);
@@ -4043,6 +4058,7 @@ pub fn prove_stage2(
         Stage2Proof {
             root_main,
             keccak_gkr,
+            logup_nonce,
             root_aux,
             logup_gkr,
             table_sc_polys,
@@ -4085,7 +4101,9 @@ pub fn verify_stage2(
     sp.step_absorb_bytes32(&proof.root_main);
 
     let gkr_out = verify_keccak_gkr(&proof.keccak_gkr, &mut sp)?;
-    let [gamma, beta, _] = sp.step_squeeze_3();
+    let (gamma, beta) = sp
+        .step_absorb_and_pow_squeeze_2(&[], proof.logup_nonce, STAGE2_LOGUP_GRIND_BITS)
+        .ok_or("Stage 2 LogUp PoW failed")?;
 
     let alpha_kec = sp.step_absorb_bytes32_and_squeeze_1(&proof.root_aux);
 
@@ -4244,7 +4262,7 @@ mod tests {
 
         for label in ["dev16k", "1m"] {
             let (expected_vk, pub_in, s1_bytes) = crate::fixture_stage1(label);
-            let exec = execute_microvm(&prog, expected_vk, pub_in, &s1_bytes, 300_000, true).unwrap();
+            let exec = execute_microvm(&prog, expected_vk, pub_in, &s1_bytes, 327_680, true).unwrap();
             let wit = build_stage2_witness(&layout, &prog, &exec, expected_vk, pub_in);
 
             let mut sp = SpongeTranscript::new_stage2_p128();
@@ -4344,17 +4362,17 @@ mod tests {
     }
 
     #[test]
-    fn e2e_prove_verify_and_tamper_dev16k_jb100() {
+    fn e2e_prove_verify_and_tamper_dev16k_jb122() {
         let layout = VmS2Layout::build();
         let prog = build_verify_stage1_program();
-        let config = WhirConfig::stage2_jb100(MAIN_VARS);
+        let config = WhirConfig::stage2_jb122(MAIN_VARS);
         let p_fixed = build_fixed_poly(&prog);
         let fixed_vk = build_fixed4_vk(&p_fixed, &config);
 
         let (expected_vk, pub_in, s1_bytes) = crate::fixture_stage1("dev16k");
-        let exec = execute_microvm(&prog, expected_vk, pub_in, &s1_bytes, 300_000, true).unwrap();
+        let exec = execute_microvm(&prog, expected_vk, pub_in, &s1_bytes, 327_680, true).unwrap();
         let (proof, timings) = prove_stage2(&config, &layout, &fixed_vk, &prog, &exec, expected_vk, pub_in);
-        println!("[dev16k_s2_jb100] timings={timings:?}");
+        println!("[dev16k_s2_jb122] timings={timings:?}");
 
         let bytes = proof.to_bytes();
         let (decoded, used) = Stage2Proof::decode_from(&config, &layout, &bytes).unwrap();
@@ -4376,7 +4394,7 @@ mod tests {
             }
         }
         println!(
-            "[dev16k_s2_jb100] verified in {:.3} ms ({} B) | keccak_perms={} (sponge={} pow={} leaf={} m4={} m2={}) | table_col_evals={}",
+            "[dev16k_s2_jb122] verified in {:.3} ms ({} B) | keccak_perms={} (sponge={} pow={} leaf={} m4={} m2={}) | table_col_evals={}",
             vr.verify_secs * 1e3,
             vr.proof_bytes,
             vr.keccak_trace.len(),

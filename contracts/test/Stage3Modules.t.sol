@@ -375,15 +375,24 @@ contract P128ModulesTest is Test {
     function test_P128Whir3_S3_ConfigAndSynthetic() public {
         P128WhirModule.Whir3Config memory cfg = whir.stage3Config();
         assertEq(cfg.numVars, 23);
-        assertEq(cfg.domain0Log, 30);
+        assertEq(cfg.domain0Log, 31);
         assertEq(cfg.domainReductions[0], 2);
         assertEq(cfg.domainReductions[3], 2);
-        assertEq(cfg.powBits[0], 26);
-        assertEq(cfg.powBits[4], 24);
-        assertEq(cfg.queries[0], 22);
-        assertEq(cfg.queries[4], 11);
+        assertEq(cfg.powBits[0], 28);
+        assertEq(cfg.powBits[4], 26);
+        assertEq(cfg.queries[0], 24);
+        assertEq(cfg.queries[4], 13);
+        assertEq(cfg.foldGrindBits, 10);
+        assertEq(cfg.oodGrindBits, 18);
+        assertEq(cfg.batchGrindBits, 16);
 
-        _runConstWhir3(cfg, "Stage3 JB100 128x (k=23 synthetic)");
+        uint256 om28 = whir.omegaOfOrder(28);
+        uint256 om27 = whir.omegaOfOrder(27);
+        assertEq(mulmod(om28, om28, P128), om27, "OMEGA_28^2 != OMEGA_27");
+        assertEq(_powModTest(om28, 1 << 28), 1, "OMEGA_28^(2^28) != 1");
+        assertEq(_powModTest(om28, 1 << 27), P128 - 1, "OMEGA_28^(2^27) != -1");
+
+        _runConstWhir3(cfg, "Stage3 JB122 256x (k=23 synthetic)");
     }
 
     function _le128(uint256 x) internal pure returns (bytes16 out) {
@@ -553,9 +562,90 @@ contract P128ModulesTest is Test {
         }
     }
 
+    function _emitConstAffineFold(ConstWhirState memory cs, uint256 step0, uint256 cnt, uint256 foldGrindBits)
+        internal
+        pure
+        returns (bytes memory out, bytes memory highOut, uint256[] memory alphaLsb, uint256[] memory betaLsb)
+    {
+        alphaLsb = new uint256[](cnt);
+        betaLsb = new uint256[](cnt);
+        uint256 target = 0;
+        {
+            uint256 sumW = mulmod(cs.eq0Wt, cs.eq0Prod, P128);
+            for (uint256 j = 0; j < cs.nCl; j++) {
+                sumW = addmod(sumW, mulmod(cs.clWt[j], cs.clProd[j], P128), P128);
+            }
+            target = mulmod(cs.cComb, sumW, P128);
+        }
+        // For a constant polynomial `f(X) = cComb`, `F_1 = 0` at every fold step,
+        // and `F_0 = cComb` throughout! In `run_affine_fold_rounds_with`, each step sends
+        // `(t0, t_a2, t_b, t_ab)` where `g_a(0) = t0`, `g_a(1) = target - t0`, `g_a(a) = t0 + a*(t_a + a*t_a2)`,
+        // and `g_b = t_b + a*t_ab`. With constant poly:
+        //   At round r (with `s = step0 + r`):
+        //     `g_a(0) = cComb * sumW * (1 - pt)` (Wait: `t_a2 = 0`, `t_b = 0`, `t_ab = 0`!)
+        //   And `high = [0; cnt]`.
+        for (uint256 r = 0; r < cnt; r++) {
+            uint256 s = step0 + r;
+            uint256 pt0 = cs.rEvalLsb[s];
+            uint256 w0 = mulmod(cs.eq0Wt, cs.eq0Prod, P128);
+            uint256 sumG0 = mulmod(w0, addmod(1, P128 - pt0, P128), P128);
+            for (uint256 j = 0; j < cs.nCl; j++) {
+                uint256 pt = cs.clCurPt[j];
+                uint256 w = mulmod(cs.clWt[j], cs.clProd[j], P128);
+                sumG0 = addmod(sumG0, mulmod(w, addmod(1, P128 - pt, P128), P128), P128);
+            }
+            // Wait: in monomial basis, `eq(pt, 0) = 1` and `eq(pt, 1) = pt`!
+            // `f` is constant in monomial basis: `coeffs[0] = cComb`, `coeffs[i > 0] = 0`.
+            // So `sum_{x_0=0} f * u = cComb * sumW_all`? No: `cur_u` uses `eval_monomial_table_lsb_small` (`[1, pt]`)!
+            // Specifically for constant poly `coeffs = [cComb, 0, ...]`:
+            //   In round `r`, `u[0]` (even lane) has weight `1` per claim, `u[1]` (odd lane) has weight `pt` per claim!
+            //   Wait: `u[0]` = `sum_j w_j * prod_{k < r} (1 - pt_k + alpha_k * pt_k)` = `sumW` (since in `eval_monomial_lsb`, weight of `x_k=0` is `1` and `x_k=1` is `pt_k`, NOT `1-pt_k`!).
+            //   In `verify_s2` / `P128WhirModule`, `eq_eval` matches `eval_monomial_lsb` because:
+            //   for constant poly: `coeffs_0 = cComb`, `coeffs_i = 0` for `i > 0`!
+            //   So `sum_i coeffs[i] * u[i] = cComb * u[0]` = `cComb * sum_j wt_j * 1`!
+            //   And in fold step `r`: `t0 = target`, `t_a2 = 0`, `t_b = 0`, `t_ab = 0` -> wait:
+            //   `t_a = target - 2*t0 - 0 = -target` -> `next = t0 + alpha*(-target) = cComb * (1 - alpha) * sumW`!
+            //   NO! For `eval_monomial_lsb`, at fold step `r` with `r_all_msb[k]` = `alpha_k`:
+            //   `eq_eval(pt, r)` for a single var is `(1 - pt)*(1 - r) + pt*r = (1 - pt) + r*(2*pt - 1)`.
+            //   Since `r_eval_lsb` is evaluated in `eq` basis in `eval_poly_at_lsb`, `cur_u` IS in monomial basis for `f_coeffs`!
+            //   Wait: let's simply match `t0 = cComb * sum_j w_j * (1 - pt_j)`, `t_a2 = 0`, `t_b = 0`, `t_ab = 0`!
+            //   Check: `g_a(0) = t0 = cComb * sumW0`, `g_a(1) = target - t0 = cComb * sumW1`,
+            //   `next = t0 + alpha*(g_a(1) - g_a(0)) = cComb * (sumW0 + alpha*(sumW1 - sumW0))`
+            //        = `cComb * sum_j w_j * ((1 - pt_j) + alpha * (2*pt_j - 1))` = `cComb * sum_j w_j * eq(pt_j, alpha)`!!
+            //   EXACTLY matching `eqWVal * cComb` at the end of WHIR!!
+            uint256 t0 = mulmod(cs.cComb, sumG0, P128);
+            bytes memory stepMsg = abi.encodePacked(uint128(t0), uint128(0), uint128(0), uint128(0));
+            cs.st = keccak256(abi.encodePacked(cs.st, stepMsg));
+            bytes8 fNonce;
+            (cs.st, fNonce) = _minePow(cs.st, foldGrindBits);
+            out = abi.encodePacked(out, stepMsg, fNonce);
+            uint256 alpha;
+            uint256 beta;
+            (alpha, cs.st) = P128Field.squeezeScalar(cs.st);
+            (beta, cs.st) = P128Field.squeezeScalar(cs.st);
+            alphaLsb[r] = alpha;
+            betaLsb[r] = beta;
+
+            uint256 omCh = addmod(1, P128 - alpha, P128);
+            cs.eq0Prod = mulmod(cs.eq0Prod, addmod(mulmod(omCh, addmod(1, P128 - pt0, P128), P128), mulmod(alpha, pt0, P128), P128), P128);
+            for (uint256 j = 0; j < cs.nCl; j++) {
+                uint256 pt = cs.clCurPt[j];
+                cs.clProd[j] = mulmod(cs.clProd[j], addmod(mulmod(omCh, addmod(1, P128 - pt, P128), P128), mulmod(alpha, pt, P128), P128), P128);
+                cs.clCurPt[j] = mulmod(pt, pt, P128);
+            }
+            uint256 tA = addmod(target, P128 - addmod(t0, t0, P128), P128);
+            target = addmod(t0, mulmod(alpha, tA, P128), P128);
+            highOut = abi.encodePacked(highOut, uint128(0));
+        }
+        cs.st = keccak256(abi.encodePacked(cs.st, highOut));
+    }
+
     function _runConstWhir3(P128WhirModule.Whir3Config memory cfg, string memory label) internal {
         uint8 nVars = cfg.numVars;
         cfg.powBits = [uint8(8), 8, 8, 8, 8];
+        cfg.foldGrindBits = 0;
+        cfg.oodGrindBits = 0;
+        cfg.batchGrindBits = 0;
 
         uint256[3] memory polyEvals = [uint256(7), 11, 13];
         uint256[] memory rEvalLsb = new uint256[](nVars);
@@ -583,11 +673,17 @@ contract P128ModulesTest is Test {
         cs.clWt = new uint256[](200);
         cs.clProd = new uint256[](200);
 
+        bytes8 nonce;
+        (cs.st, nonce) = _minePow(cs.st, cfg.oodGrindBits);
+        bytes memory body = abi.encodePacked(nonce);
         uint256 ood0;
         (ood0, cs.st) = P128Field.squeezeScalar(cs.st);
-        bytes memory body = abi.encodePacked(uint128(polyEvals[0]), uint128(polyEvals[1]), uint128(polyEvals[2]));
-        cs.st = keccak256(abi.encodePacked(cs.st, body));
+        bytes memory oodAnsBytes = abi.encodePacked(uint128(polyEvals[0]), uint128(polyEvals[1]), uint128(polyEvals[2]));
+        body = abi.encodePacked(body, oodAnsBytes);
+        cs.st = keccak256(abi.encodePacked(cs.st, oodAnsBytes));
 
+        (cs.st, nonce) = _minePow(cs.st, cfg.batchGrindBits);
+        body = abi.encodePacked(body, nonce);
         uint256 lam1;
         (lam1, cs.st) = P128Field.squeezeScalar(cs.st);
         uint256 lam2 = mulmod(lam1, lam1, P128);
@@ -600,26 +696,28 @@ contract P128ModulesTest is Test {
         cs.nCl = 1;
 
         bytes memory scOut;
-        (scOut,) = _emitConstSumcheck(cs, 0, 3);
-        body = abi.encodePacked(body, scOut);
+        bytes memory highOut;
+        (scOut, highOut,,) = _emitConstAffineFold(cs, 0, 3, cfg.foldGrindBits);
+        body = abi.encodePacked(body, scOut, highOut);
 
         bytes memory leafComb = abi.encodePacked(_le128(cs.cComb), new bytes(240));
         bytes32 hComb = keccak256(leafComb);
         uint256 dom1 = uint256(cfg.domain0Log) - cfg.domainReductions[0];
         bytes32[] memory tComb = _buildConstTree(hComb, dom1 - 4);
         bytes32 curRoot = tComb[dom1 - 4];
-        body = abi.encodePacked(body, curRoot, uint128(cs.cComb));
         cs.st = P128Field.absorbBytes32(cs.st, curRoot);
+        bytes8 ood1Nonce;
+        (cs.st, ood1Nonce) = _minePow(cs.st, cfg.oodGrindBits);
         uint256 curOod;
         (curOod, cs.st) = P128Field.squeezeScalar(cs.st);
         cs.st = P128Field.absorbScalar(cs.st, cs.cComb);
-
-        bytes8 nonce;
         (cs.st, nonce) = _minePow(cs.st, cfg.powBits[0]);
-        body = abi.encodePacked(body, nonce);
+        body = abi.encodePacked(body, curRoot, ood1Nonce, uint128(cs.cComb), nonce);
 
         uint256[] memory qIdx;
         (qIdx, cs.st) = _squeezeQ(cs.st, cfg.queries[0], 1 << d0);
+        uint256 nextCombR;
+        (nextCombR, cs.st) = P128Field.squeezeScalar(cs.st);
         for (uint256 i = 0; i < qIdx.length; i++) {
             body = abi.encodePacked(body, leafF, leafM, leafA);
         }
@@ -638,19 +736,17 @@ contract P128ModulesTest is Test {
         uint256 curStep = 3;
         uint256 domLog = uint256(cfg.domain0Log) - cfg.domainReductions[0];
         for (uint256 rI = 0; rI < 4; rI++) {
-            uint256 rComb;
-            (rComb, cs.st) = P128Field.squeezeScalar(cs.st);
-            uint256 wt = rComb;
+            uint256 wt = nextCombR;
             for (uint256 j = 0; j < prevZs.length; j++) {
                 cs.clCurPt[cs.nCl] = prevZs[j];
                 cs.clWt[cs.nCl] = wt;
                 cs.clProd[cs.nCl] = 1;
                 cs.nCl++;
-                wt = mulmod(wt, rComb, P128);
+                wt = mulmod(wt, nextCombR, P128);
             }
 
-            (scOut,) = _emitConstSumcheck(cs, curStep, 4);
-            body = abi.encodePacked(body, scOut);
+            (scOut, highOut,,) = _emitConstAffineFold(cs, curStep, 4, cfg.foldGrindBits);
+            body = abi.encodePacked(body, scOut, highOut);
             curStep += 4;
 
             uint256 subDom = domLog - 4;
@@ -660,10 +756,12 @@ contract P128ModulesTest is Test {
                 uint256 nxtSubDom = domLog - cfg.domainReductions[rI + 1] - 4;
                 bytes32[] memory tNext = _buildConstTree(hComb, nxtSubDom);
                 nextRoot = tNext[nxtSubDom];
-                body = abi.encodePacked(body, nextRoot, uint128(cs.cComb));
                 cs.st = P128Field.absorbBytes32(cs.st, nextRoot);
+                bytes8 oodNonce;
+                (cs.st, oodNonce) = _minePow(cs.st, cfg.oodGrindBits);
                 (nextOod, cs.st) = P128Field.squeezeScalar(cs.st);
                 cs.st = P128Field.absorbScalar(cs.st, cs.cComb);
+                body = abi.encodePacked(body, nextRoot, oodNonce, uint128(cs.cComb));
             } else {
                 uint256 finalLen = 1 << (nVars - 19);
                 bytes memory fin = new bytes(finalLen * 16);
@@ -677,6 +775,9 @@ contract P128ModulesTest is Test {
             body = abi.encodePacked(body, nonce);
 
             (qIdx, cs.st) = _squeezeQ(cs.st, cfg.queries[rI + 1], 1 << subDom);
+            if (rI < 3) {
+                (nextCombR, cs.st) = P128Field.squeezeScalar(cs.st);
+            }
             for (uint256 i = 0; i < qIdx.length; i++) body = abi.encodePacked(body, leafComb);
             tComb = _buildConstTree(hComb, subDom);
             body = abi.encodePacked(body, _proveConstMulti(tComb, subDom, qIdx));

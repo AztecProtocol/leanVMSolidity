@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use p128_whir::field::P128;
 
 use crate::keccak_gkr::{
-    KECCAK_SEGMENTS, KECCAK_STATES, KeccakGkrOutput, N_PERMS, Z_VARS, keccak_one_round_parts,
+    KECCAK_SEGMENTS, KECCAK_STATES, KeccakGkrOutput, N_PERMS, PERM_VARS, Z_VARS, keccak_one_round_parts,
 };
 use crate::layout::{
     AUX_LEN, BUS1_TAG_F192_MUL, BUS1_TAG_F192_MUL_EK, BUS1_TAG_F192_SQ, BUS1_TAG_F64_MUL,
@@ -936,8 +936,8 @@ pub fn build_stage2_witness(
                 bus1_tag = BUS1_TAG_U64_OP;
                 in_a[0] = P128::from_u64(p);
                 in_a[2] = P128::from_u64(U64_OP_ASSERT_LE);
-                in_b[0] = P128::from_u64(1023);
-                u64_op_events.push((U64OpKind::AssertLeU64, p, 1023, 0, 0, 0));
+                in_b[0] = P128::from_u64((N_PERMS - 1) as u64);
+                u64_op_events.push((U64OpKind::AssertLeU64, p, (N_PERMS - 1) as u64, 0, 0, 0));
             }
             MicroOp::BranchEqR { rs1, rs2, .. } => {
                 let v1 = read_r_b(rs1);
@@ -1085,9 +1085,9 @@ pub fn build_stage2_witness(
                     let b0 = (diff & 0xff) as u8;
                     let b1 = ((diff >> 8) & 0xff) as u8;
                     let b2 = ((diff >> 16) & 0xff) as u8;
-                    debug_assert!(b2 < 4);
+                    debug_assert!(b2 < 8);
                     mult_xor8[((b0 as usize) << 8) | (b1 as usize)] += 1;
-                    mult_xor8[((b2 as usize) << 8) | (b2 as usize + 252)] += 1;
+                    mult_xor8[((b2 as usize) << 8) | (b2 as usize + 248)] += 1;
                     set_col_u64(&mut p_main, offs, r, 0, 1);
                     set_col_u64(&mut p_main, offs, r, 1, is_w as u64);
                     set_col_u64(&mut p_main, offs, r, 2, addr as u64);
@@ -1626,7 +1626,7 @@ pub fn build_aux_poly(
             for (local_i, perm_states) in st_chunk.iter().enumerate() {
                 let perm = base_perm + local_i;
                 for seg in 0..KECCAK_SEGMENTS {
-                    let inst = (seg << 10) | perm;
+                    let inst = (seg << PERM_VARS) | perm;
                     let eo = eq_inst_out[inst];
                     let ei = eq_inst_in[inst];
                     let st_out = &perm_states[seg + 1];
@@ -1710,7 +1710,7 @@ mod tests {
                 primitives::field::F192::new(pub_in[1][0], pub_in[1][1], pub_in[1][2]),
             ];
             stage1_bin::verify_stage1(&expected_vk, s1_pub, &bytes).unwrap();
-            let exec = execute_microvm(&prog, expected_vk, pub_in, &bytes, 300_000, true).unwrap();
+            let exec = execute_microvm(&prog, expected_vk, pub_in, &bytes, 327_680, true).unwrap();
             let wit = build_stage2_witness(&layout, &prog, &exec, expected_vk, pub_in);
             println!("[{label}] counts: {:?}", wit.counts);
 

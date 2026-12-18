@@ -281,16 +281,62 @@ impl SpongeGadget {
         (scalars, [ch0, ch1])
     }
 
-    fn step_pow(&mut self, gb: &mut GateBuilder, pow_bits: usize) {
-        assert!((1..=64).contains(&pow_bits));
-        let (_lanes, out_w) = self.step_witness(gb, 8, 2);
-        let lane4 = out_w[1][1];
+    fn assert_lane4_pow(gb: &mut GateBuilder, lane4: Wire, pow_bits: usize) {
+        if pow_bits == 0 {
+            return;
+        }
+        assert!(pow_bits <= 64);
         let hi_bits: Vec<Wire> = (pow_bits..64)
             .map(|b| gb.alloc_bool_bit_advice(lane4, b as u8))
             .collect();
         let hi = reconstruct_bits(gb, &hi_bits);
         let scaled = gb.affine(P128::from_u128(1u128 << pow_bits), hi, P128::ZERO);
         gb.assert_eq(lane4, scaled);
+    }
+
+    fn step_pow(&mut self, gb: &mut GateBuilder, pow_bits: usize) {
+        assert!((1..=64).contains(&pow_bits));
+        let (_lanes, out_w) = self.step_witness(gb, 8, 2);
+        Self::assert_lane4_pow(gb, out_w[1][1], pow_bits);
+    }
+
+    fn step_absorb_and_pow_squeeze_2_witness(
+        &mut self,
+        gb: &mut GateBuilder,
+        payload_bytes: usize,
+        pow_bits: usize,
+    ) -> (Vec<Wire>, Wire, Wire) {
+        assert!(payload_bytes <= 88 && payload_bytes % 8 == 0);
+        let (lanes, out_w) = self.step_witness(gb, payload_bytes + 8, 6);
+        Self::assert_lane4_pow(gb, out_w[1][1], pow_bits);
+        let c0 = Self::extract_ch(gb, &out_w, 1);
+        let c1 = Self::extract_ch(gb, &out_w, 2);
+        (lanes[..payload_bytes / 8].to_vec(), c0, c1)
+    }
+
+    fn step_absorb_and_pow_squeeze_1_witness(
+        &mut self,
+        gb: &mut GateBuilder,
+        payload_bytes: usize,
+        pow_bits: usize,
+    ) -> (Vec<Wire>, Wire) {
+        assert!(payload_bytes <= 88 && payload_bytes % 8 == 0);
+        let (lanes, out_w) = self.step_witness(gb, payload_bytes + 8, 4);
+        Self::assert_lane4_pow(gb, out_w[1][1], pow_bits);
+        let c0 = Self::extract_ch(gb, &out_w, 1);
+        (lanes[..payload_bytes / 8].to_vec(), c0)
+    }
+
+    fn step_absorb_scalars4_and_pow_squeeze_2(
+        &mut self,
+        gb: &mut GateBuilder,
+        pow_bits: usize,
+    ) -> ([Wire; 4], Wire, Wire) {
+        let (lanes, c0, c1) = self.step_absorb_and_pow_squeeze_2_witness(gb, 64, pow_bits);
+        let coeffs = std::array::from_fn(|i| {
+            reconstruct_p128_from_lanes(gb, lanes[2 * i], lanes[2 * i + 1])
+        });
+        (coeffs, c0, c1)
     }
 
     /// Squeeze `count` pairwise distinct query indices in `0..(1<<d)`, returning `(q_idx, q_bits[0..d])`!
@@ -728,7 +774,7 @@ fn compile_logup_gkr_verify(gb: &mut GateBuilder, sp: &mut SpongeGadget) -> LogU
 }
 
 // ============================================================================
-// Stage-2 3-Poly WHIR (`WhirConfig::stage2_jb100(26)`)
+// Stage-2 3-Poly `[CWYZ26]` WHIR (`WhirConfig::stage2_jb122(26)`)
 // ============================================================================
 
 fn expand_from_univariate_msb_gb(gb: &mut GateBuilder, mut z: Wire, n: usize) -> Vec<Wire> {
@@ -900,6 +946,76 @@ fn merkle2_step_gb(gb: &mut GateBuilder, bit: Wire, cur_hash: [Wire; 4]) -> [Wir
     [out_w[0][0], out_w[0][1], out_w[0][2], out_w[1][0]]
 }
 
+fn eval_poly_horner_gb(gb: &mut GateBuilder, coeffs: &[Wire], z: Wire) -> Wire {
+    let mut acc = gb.zero;
+    for &c in coeffs.iter().rev() {
+        let p = gb.mul(acc, z);
+        acc = gb.add(p, c);
+    }
+    acc
+}
+
+fn verify_affine_fold_step_gb(
+    gb: &mut GateBuilder,
+    coeffs: &[Wire; 4],
+    target: Wire,
+    alpha: Wire,
+    beta: Wire,
+) -> Wire {
+    let [t0, t_a2, t_b, t_ab] = *coeffs;
+    let neg_two = P128::ZERO - P128::TWO;
+    let t_a = lin_sum(
+        gb,
+        &[
+            (P128::ONE, target),
+            (neg_two, t0),
+            (P128::NEG_ONE, t_a2),
+        ],
+        P128::ZERO,
+    );
+    let a_ta2 = gb.mul(alpha, t_a2);
+    let inner_a = gb.add(t_a, a_ta2);
+    let term_a = gb.mul(alpha, inner_a);
+    let a_tab = gb.mul(alpha, t_ab);
+    let inner_b = gb.add(t_b, a_tab);
+    let term_b = gb.mul(beta, inner_b);
+    lin_sum(
+        gb,
+        &[(P128::ONE, t0), (P128::ONE, term_a), (P128::ONE, term_b)],
+        P128::ZERO,
+    )
+}
+
+fn fold_leaf_affine_gb(
+    gb: &mut GateBuilder,
+    leaf: &[Wire],
+    z: Wire,
+    ab_lsb: &[(Wire, Wire)],
+    high: &[Wire],
+    mu: usize,
+) -> Wire {
+    assert_eq!(leaf.len(), 1usize << ab_lsb.len());
+    let mut buf = leaf.to_vec();
+    for &(alpha, beta) in ab_lsb {
+        let bz = gb.mul(beta, z);
+        let comb = gb.add(alpha, bz);
+        let half = buf.len() / 2;
+        let mut next = Vec::with_capacity(half);
+        for m in 0..half {
+            let p = gb.mul(comb, buf[2 * m + 1]);
+            next.push(gb.add(buf[2 * m], p));
+        }
+        buf = next;
+    }
+    let mut z_pow = z;
+    for _ in 0..mu {
+        z_pow = gb.mul(z_pow, z_pow);
+    }
+    let h_val = eval_poly_horner_gb(gb, high, z);
+    let sub = gb.mul(z_pow, h_val);
+    gb.sub(buf[0], sub)
+}
+
 fn compile_whir3_verify(
     gb: &mut GateBuilder,
     sp: &mut SpongeGadget,
@@ -910,11 +1026,12 @@ fn compile_whir3_verify(
     r_eval_lsb: &[Wire],
     eval_sums: [Wire; 3],
 ) {
-    let ood_0 = sp.step_squeeze_1(gb);
+    let (_, ood_0) = sp.step_absorb_and_pow_squeeze_1_witness(gb, 0, cfg.ood_grind_bits);
     let ood_0_pt_msb = expand_from_univariate_msb_gb(gb, ood_0, cfg.num_vars);
     let ood_ans = sp.step_absorb_scalars_witness(gb, 3);
 
-    let [lam1, lam2, comb_0] = sp.step_squeeze_3(gb);
+    let (_, lam1, comb_0) = sp.step_absorb_and_pow_squeeze_2_witness(gb, 0, cfg.batch_grind_bits);
+    let lam2 = gb.mul(lam1, lam1);
     let r_whir_msb: Vec<Wire> = r_eval_lsb.iter().copied().rev().collect();
 
     let comb_vals = |gb: &mut GateBuilder, v: [Wire; 3]| -> Wire {
@@ -935,24 +1052,36 @@ fn compile_whir3_verify(
     let comb_ev0 = gb.mul(comb_0, c_ev0);
     let mut cur_target = gb.add(c_ood0, comb_ev0);
 
+    let mut ab_0_lsb = Vec::with_capacity(cfg.fold_0);
     let mut r_fold_0_lsb = Vec::with_capacity(cfg.fold_0);
     for _ in 0..cfg.fold_0 {
-        let (sent, r) = sp.step_absorb_scalars_witness_and_squeeze_1(gb, 2);
-        cur_target = verify_sumcheck_step_gb(gb, &sent, cur_target, r);
-        r_fold_0_lsb.push(r);
+        let (coeffs, alpha, beta) =
+            sp.step_absorb_scalars4_and_pow_squeeze_2(gb, cfg.fold_grind_bits);
+        cur_target = verify_affine_fold_step_gb(gb, &coeffs, cur_target, alpha, beta);
+        ab_0_lsb.push((alpha, beta));
+        r_fold_0_lsb.push(alpha);
     }
     let fold_0_msb: Vec<Wire> = r_fold_0_lsb.into_iter().rev().collect();
 
     let mut cur_vars = cfg.num_vars - cfg.fold_0;
     let mut domain_log = cfg.domain0_log - cfg.domain_reductions[0];
 
-    let (mut cur_root, ood_1) = sp.step_absorb_bytes32_witness_and_squeeze_1(gb);
+    let init_high = sp.step_absorb_scalars_witness(gb, cfg.fold_0);
+    let (cur_root_lanes, ood_1) =
+        sp.step_absorb_and_pow_squeeze_1_witness(gb, 32, cfg.ood_grind_bits);
+    let mut cur_root = [
+        cur_root_lanes[0],
+        cur_root_lanes[1],
+        cur_root_lanes[2],
+        cur_root_lanes[3],
+    ];
     let mut cur_ood_pt = expand_from_univariate_msb_gb(gb, ood_1, cur_vars);
     let mut cur_ood_ans = sp.step_absorb_scalars_witness(gb, 1)[0];
 
     sp.step_pow(gb, cfg.pow_bits[0]);
     let d0 = cfg.domain0_log - cfg.fold_0;
     let q0_idx = sp.step_squeeze_query_indices(gb, cfg.queries[0], d0);
+    let mut next_comb_r = sp.step_squeeze_1(gb);
 
     // Round 0 leaves (`f_hashes`, `m_hashes`, `a_hashes` in exact `verify_whir3_sponge_merkle4` order!)
     let mut fixed_answers = Vec::with_capacity(q0_idx.len());
@@ -1007,8 +1136,6 @@ fn compile_whir3_verify(
     }
 
     let exp_gen0 = P128::root_of_unity(d0);
-    let fold_0_lsb: Vec<Wire> = fold_0_msb.iter().copied().rev().collect();
-    let eq_fold_0 = eval_monomial_lsb_gb(gb, &fold_0_lsb);
     let mut prev_stir_pts: Vec<Vec<Wire>> = Vec::with_capacity(1 + q0_idx.len());
     let mut prev_stir_vals: Vec<Wire> = Vec::with_capacity(1 + q0_idx.len());
     prev_stir_pts.push(cur_ood_pt);
@@ -1018,8 +1145,15 @@ fn compile_whir3_verify(
         for j in 0..8 {
             leaf_comb[j] = comb_vals(gb, [fixed_answers[qi][j], main_answers[qi][j], aux_answers[qi][j]]);
         }
-        prev_stir_vals.push(eval_leaf_eq_msb_gb(gb, &leaf_comb, &eq_fold_0));
         let z = pow_const_u64_bits_gb(gb, exp_gen0, q_bits);
+        prev_stir_vals.push(fold_leaf_affine_gb(
+            gb,
+            &leaf_comb,
+            z,
+            &ab_0_lsb,
+            &init_high,
+            cur_vars,
+        ));
         prev_stir_pts.push(expand_from_univariate_msb_gb(gb, z, cur_vars));
     }
 
@@ -1033,7 +1167,7 @@ fn compile_whir3_verify(
     // Rest rounds
     let mut final_coeffs = Vec::new();
     for round_i in 0..cfg.rest_rounds {
-        let comb_r = sp.step_squeeze_powers(gb, 1 + prev_stir_pts.len());
+        let comb_r = powers_gb(gb, next_comb_r, 1 + prev_stir_pts.len());
         let mut ct_terms = vec![(P128::ONE, cur_target)];
         for (idx_p, (pt, &val)) in prev_stir_pts.iter().zip(prev_stir_vals.iter()).enumerate() {
             let wt = comb_r[1 + idx_p];
@@ -1042,18 +1176,25 @@ fn compile_whir3_verify(
         }
         cur_target = lin_sum(gb, &ct_terms, P128::ZERO);
 
+        let mut ab_lsb = Vec::with_capacity(cfg.fold_rest);
         let mut r_fold_lsb = Vec::with_capacity(cfg.fold_rest);
         for _ in 0..cfg.fold_rest {
-            let (sent, r) = sp.step_absorb_scalars_witness_and_squeeze_1(gb, 2);
-            cur_target = verify_sumcheck_step_gb(gb, &sent, cur_target, r);
-            r_fold_lsb.push(r);
+            let (coeffs, alpha, beta) =
+                sp.step_absorb_scalars4_and_pow_squeeze_2(gb, cfg.fold_grind_bits);
+            cur_target = verify_affine_fold_step_gb(gb, &coeffs, cur_target, alpha, beta);
+            ab_lsb.push((alpha, beta));
+            r_fold_lsb.push(alpha);
         }
         let fold_msb: Vec<Wire> = r_fold_lsb.into_iter().rev().collect();
-        fold_chunks_msb.push(fold_msb.clone());
+        fold_chunks_msb.push(fold_msb);
         cur_vars -= cfg.fold_rest;
 
+        let high = sp.step_absorb_scalars_witness(gb, cfg.fold_rest);
+
         let next_ood_info = if round_i + 1 < cfg.rest_rounds {
-            let (next_root, next_ood) = sp.step_absorb_bytes32_witness_and_squeeze_1(gb);
+            let (nr_lanes, next_ood) =
+                sp.step_absorb_and_pow_squeeze_1_witness(gb, 32, cfg.ood_grind_bits);
+            let next_root = [nr_lanes[0], nr_lanes[1], nr_lanes[2], nr_lanes[3]];
             let next_ood_pt = expand_from_univariate_msb_gb(gb, next_ood, cur_vars);
             let next_ood_ans = sp.step_absorb_scalars_witness(gb, 1)[0];
             Some((next_root, next_ood_pt, next_ood_ans))
@@ -1065,6 +1206,9 @@ fn compile_whir3_verify(
         sp.step_pow(gb, cfg.pow_bits[round_i + 1]);
         let d_cur = domain_log - cfg.fold_rest;
         let q_idx = sp.step_squeeze_query_indices(gb, cfg.queries[round_i + 1], d_cur);
+        if round_i + 1 < cfg.rest_rounds {
+            next_comb_r = sp.step_squeeze_1(gb);
+        }
 
         let mut leaf_hashes = Vec::with_capacity(q_idx.len());
         let mut answers = Vec::with_capacity(q_idx.len());
@@ -1089,16 +1233,21 @@ fn compile_whir3_verify(
         }
 
         let exp_gen = P128::root_of_unity(d_cur);
-        let fold_lsb: Vec<Wire> = fold_msb.iter().copied().rev().collect();
-        let eq_fold = eval_monomial_lsb_gb(gb, &fold_lsb);
         if let Some((next_root, next_ood_pt, next_ood_ans)) = next_ood_info {
             prev_stir_pts = Vec::with_capacity(1 + q_idx.len());
             prev_stir_vals = Vec::with_capacity(1 + q_idx.len());
             prev_stir_pts.push(next_ood_pt);
             prev_stir_vals.push(next_ood_ans);
             for (qi, (_, bits)) in q_idx.iter().enumerate() {
-                prev_stir_vals.push(eval_leaf_eq_msb_gb(gb, &answers[qi], &eq_fold));
                 let z = pow_const_u64_bits_gb(gb, exp_gen, bits);
+                prev_stir_vals.push(fold_leaf_affine_gb(
+                    gb,
+                    &answers[qi],
+                    z,
+                    &ab_lsb,
+                    &high,
+                    cur_vars,
+                ));
                 prev_stir_pts.push(expand_from_univariate_msb_gb(gb, z, cur_vars));
             }
             cur_root = next_root;
@@ -1108,10 +1257,9 @@ fn compile_whir3_verify(
             domain_log -= cfg.domain_reductions[round_i + 1];
         } else {
             for (qi, (_, bits)) in q_idx.iter().enumerate() {
-                let lhs = eval_leaf_eq_msb_gb(gb, &answers[qi], &eq_fold);
                 let z = pow_const_u64_bits_gb(gb, exp_gen, bits);
-                let pt = expand_from_univariate_msb_gb(gb, z, cur_vars);
-                let rhs = eval_coeffs_padded_msb_gb(gb, &final_coeffs, &pt);
+                let lhs = fold_leaf_affine_gb(gb, &answers[qi], z, &ab_lsb, &high, cur_vars);
+                let rhs = eval_poly_horner_gb(gb, &final_coeffs, z);
                 gb.assert_eq(lhs, rhs);
             }
         }
@@ -1166,7 +1314,7 @@ pub struct VerifyS2CircuitStats {
 
 pub fn compile_verify_s2_circuit() -> (Stage3Circuit, VerifyS2CircuitStats) {
     let layout = VmS2Layout::build();
-    let cfg = WhirConfig::stage2_jb100(MAIN_VARS);
+    let cfg = WhirConfig::stage2_jb122(MAIN_VARS);
     let mut gb = GateBuilder::new();
     let mut sp = SpongeGadget::new_stage2_p128(&mut gb);
 
@@ -1197,7 +1345,11 @@ pub fn compile_verify_s2_circuit() -> (Stage3Circuit, VerifyS2CircuitStats) {
     let gates_keccak_gkr = gb.cur_gates() - gates_header;
     let gen_keccak_gkr = gb.cur_general_gates();
 
-    let [gamma, beta, _] = sp.step_squeeze_3(&mut gb);
+    let (_, gamma, beta) = sp.step_absorb_and_pow_squeeze_2_witness(
+        &mut gb,
+        0,
+        stage2_p128::stage2_air::STAGE2_LOGUP_GRIND_BITS,
+    );
     let (root_aux, alpha_kec) = sp.step_absorb_bytes32_witness_and_squeeze_1(&mut gb);
 
     let logup_out = compile_logup_gkr_verify(&mut gb, &mut sp);
@@ -1367,7 +1519,7 @@ mod tests {
     use super::*;
     use crate::circuit::{execute_circuit_witness, pack_pub_inputs};
     use crate::stage3_air::{
-        Stage3Proof, build_s3_fixed_poly, prove_stage3, s3_config_jb100_128x, verify_stage3,
+        Stage3Proof, build_s3_fixed_poly, prove_stage3, s3_config_jb122_256x, verify_stage3,
     };
     use p128_whir::whir::{build_fixed4_vk, build_fixed_vk};
     use stage2_p128::clmul_tables::build_fixed_poly as build_s2_fixed_poly;
@@ -1382,7 +1534,7 @@ mod tests {
 
         let s2_layout = VmS2Layout::build();
         let s2_prog = build_verify_stage1_program();
-        let s2_cfg = WhirConfig::stage2_jb100(MAIN_VARS);
+        let s2_cfg = WhirConfig::stage2_jb122(MAIN_VARS);
         let p_fixed_s2 = build_s2_fixed_poly(&s2_prog);
         let vk_s2 = build_fixed4_vk(&p_fixed_s2, &s2_cfg);
 
@@ -1416,7 +1568,7 @@ mod tests {
             &s1_exec,
             &expected_vk,
             pub_in_f192,
-            stage1_bin::whir::Stage1WhirConfig::jb100(stage1_bin::layout::MAIN_LOG_VARS),
+            stage1_bin::whir::Stage1WhirConfig::jb124(stage1_bin::layout::MAIN_LOG_VARS),
         )
         .unwrap();
         let pub_in = [
@@ -1424,7 +1576,7 @@ mod tests {
             [pub_in_f192[1].c0, pub_in_f192[1].c1, pub_in_f192[1].c2],
         ];
 
-        let exec = execute_microvm(&s2_prog, expected_vk, pub_in, &s1_bytes, 300_000, true).unwrap();
+        let exec = execute_microvm(&s2_prog, expected_vk, pub_in, &s1_bytes, 327_680, true).unwrap();
         let (s2_proof, _) =
             prove_stage2(&s2_cfg, &s2_layout, &vk_s2, &s2_prog, &exec, expected_vk, pub_in);
         let vr2 = verify_stage2(&s2_cfg, &s2_layout, vk_s2.root, expected_vk, pub_in, &s2_proof)
@@ -1437,7 +1589,7 @@ mod tests {
 
         let s3_layout = crate::circuit::S3Layout::build();
         let p_fixed_s3 = build_s3_fixed_poly(&s3_layout, &circuit);
-        let s3_cfg = s3_config_jb100_128x();
+        let s3_cfg = s3_config_jb122_256x();
         let vk_s3 = build_fixed_vk(&p_fixed_s3, &s3_cfg);
 
         let (s3_proof, s3_timings) = prove_stage3(
@@ -1450,7 +1602,7 @@ mod tests {
             expected_vk,
             pub_in,
         );
-        println!("[dev16k stage3 jb100_128x] timings={s3_timings:?}");
+        println!("[dev16k stage3 jb122_256x] timings={s3_timings:?}");
 
         let bytes = s3_proof.to_bytes();
         let (dec, used) = Stage3Proof::decode_from(&s3_cfg, &bytes).unwrap();
@@ -1466,7 +1618,7 @@ mod tests {
         )
         .expect("verify_stage3");
         println!(
-            "[dev16k stage3 jb100_128x] verified in {:.3} ms ({} B)",
+            "[dev16k stage3 jb122_256x] verified in {:.3} ms ({} B)",
             vr3.verify_secs * 1e3,
             vr3.proof_bytes
         );

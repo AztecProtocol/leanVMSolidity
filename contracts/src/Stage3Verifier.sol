@@ -7,12 +7,13 @@ import {P128LogUpGkrModule} from "./P128LogUpGkrModule.sol";
 import {P128Stage3AirModule} from "./P128Stage3AirModule.sol";
 import {P128WhirModule} from "./P128WhirModule.sol";
 
-/// @title Stage3Verifier — Trustless Post-Quantum Verifier for Stock LeanVM Proofs (`k = 23`, `128x` WHIR)
+/// @title Stage3Verifier — Trustless Post-Quantum Verifier for Stock LeanVM Proofs (`k = 23`, `256x` `[CWYZ26]` WHIR)
 /// @notice Verifies full recursive Stage 3 proof over `P128 = 2^128 - 9*2^32 + 1` in 4 EIP-170 modules:
 ///         1. `P128KeccakGkrModule` (`PERM_VARS = 12`, `4,096` perms, `14,016 B`)
-///         2. `P128LogUpGkrModule` (`depth = 23`, `13,648 B`)
-///         3. `P128Stage3AirModule` (`TableSC` `17` rounds deg `4` + `EvalSC` `23` rounds deg `2`, `2,272 B`)
-///         4. `P128WhirModule` (`k = 23`, `100`-bit Proven Johnson Bound `128x`)
+///         2. `logup_nonce` (`8 B` LE, `18`-bit Keccak-256 PoW grinding)
+///         3. `P128LogUpGkrModule` (`depth = 23`, `13,648 B`)
+///         4. `P128Stage3AirModule` (`TableSC` `17` rounds deg `4` + `EvalSC` `23` rounds deg `2`, `2,272 B`)
+///         5. `P128WhirModule` (`k = 23`, `>= 122`-bit proven RBR `[CWYZ26]`, `256x`)
 ///         Zero Poseidon, zero elliptic curves, zero pairings, zero precompiles `0x05..0x08`,
 ///         and zero unproven conjectures.
 contract Stage3Verifier {
@@ -20,13 +21,15 @@ contract Stage3Verifier {
 
     uint256 internal constant MAIN_VARS = 23;
     uint256 internal constant LOGUP_DEPTH = 23;
+    uint256 internal constant LOGUP_GRIND_BITS = 18;
 
     uint256 internal constant OFF_ROOT_MAIN = 0;
     uint256 internal constant OFF_KECCAK_GKR = 32;
-    uint256 internal constant OFF_ROOT_AUX = 32 + 14016; // 14,048
-    uint256 internal constant OFF_LOGUP_GKR = 14048 + 32; // 14,080
-    uint256 internal constant OFF_AIR = 14080 + 13648; // 27,728
-    uint256 internal constant OFF_WHIR = 27728 + 2272; // 30,000
+    uint256 internal constant OFF_LOGUP_NONCE = 32 + 14016; // 14,048
+    uint256 internal constant OFF_ROOT_AUX = 14048 + 8; // 14,056
+    uint256 internal constant OFF_LOGUP_GKR = 14056 + 32; // 14,088
+    uint256 internal constant OFF_AIR = 14088 + 13648; // 27,736
+    uint256 internal constant OFF_WHIR = 27736 + 2272; // 30,008
 
     P128KeccakGkrModule public immutable keccakGkr;
     P128LogUpGkrModule public immutable logUpGkr;
@@ -72,7 +75,9 @@ contract Stage3Verifier {
         state = P128Field.absorbBytes32(state, rootMain);
 
         P128KeccakGkrModule.GkrOutput memory gkrOut;
-        (gkrOut, state) = keccakGkr.verifyGkr(state, proof[OFF_KECCAK_GKR:OFF_ROOT_AUX]);
+        (gkrOut, state) = keccakGkr.verifyGkr(state, proof[OFF_KECCAK_GKR:OFF_LOGUP_NONCE]);
+
+        (state,) = P128Field.verifyPow(state, proof, OFF_LOGUP_NONCE, LOGUP_GRIND_BITS);
 
         uint256 gamma;
         uint256 beta;

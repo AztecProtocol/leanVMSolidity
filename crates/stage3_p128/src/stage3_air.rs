@@ -31,15 +31,18 @@ pub const STAGE3_PROTOCOL_DOMAIN: &[u8] = b"leanvm-pq-stage3-v1";
 pub const S3_KEC_CONSTR_COLS: [usize; 12] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
 pub const S3_TABLE_COL_EVALS_LEN: usize = 13 + 8 + 4; // 25 scalars (`T_KECCAK_S3` 12m+1f, `T_P128_GATES` 3m+5f, `T_SIMPLE_GATES` 3m+1f)
 
-/// Stage 3 WHIR config (`100`-bit Proven Johnson Bound, `128x` blowup, `docs/PROTOCOL.md`).
-pub fn s3_config_jb100_128x() -> WhirConfig {
-    WhirConfig::stage3_jb100_128x(MAIN_VARS)
+pub const STAGE3_LOGUP_GRIND_BITS: usize = 18;
+
+/// Stage 3 WHIR config (`>= 122`-bit proven RBR `[CWYZ26]`, `256x` blowup, `docs/PROTOCOL.md`).
+pub fn s3_config_jb122_256x() -> WhirConfig {
+    WhirConfig::stage3_jb122_256x(MAIN_VARS)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stage3Proof {
     pub root_main: [u8; 32],
     pub keccak_gkr: KeccakGkrProof,
+    pub logup_nonce: u64,
     pub root_aux: [u8; 32],
     pub logup_gkr: LogUpGkrProof,
     pub table_sc_polys: Vec<[P128; TABLE_SUMCHECK_STEP_DEG]>, // 16 * 4 scalars
@@ -73,6 +76,7 @@ impl Stage3Proof {
     pub fn encode_into(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.root_main);
         self.keccak_gkr.encode_into(out);
+        out.extend_from_slice(&self.logup_nonce.to_le_bytes());
         out.extend_from_slice(&self.root_aux);
         self.logup_gkr.encode_into(out);
         for p in &self.table_sc_polys {
@@ -122,6 +126,11 @@ impl Stage3Proof {
         let root_main = read_b32(&mut off)?;
         let (keccak_gkr, k_len) = KeccakGkrProof::decode_from(&data[off..])?;
         off += k_len;
+        if off + 8 > data.len() {
+            return Err("EOF reading logup_nonce");
+        }
+        let logup_nonce = u64::from_le_bytes(data[off..off + 8].try_into().unwrap());
+        off += 8;
         let root_aux = read_b32(&mut off)?;
         let (logup_gkr, l_len) = LogUpGkrProof::decode_from(LOGUP_DEPTH, &data[off..])?;
         off += l_len;
@@ -153,6 +162,7 @@ impl Stage3Proof {
             Self {
                 root_main,
                 keccak_gkr,
+                logup_nonce,
                 root_aux,
                 logup_gkr,
                 table_sc_polys,
@@ -1448,6 +1458,7 @@ pub fn prove_stage3(
     let (keccak_gkr, gkr_out) = prove_keccak_gkr(&wit.s_states, &mut tr);
     timings.keccak_gkr_secs = t2.elapsed().as_secs_f64();
 
+    let logup_nonce = tr.prove_pow(STAGE3_LOGUP_GRIND_BITS);
     let gamma = tr.squeeze_scalar();
     let beta = tr.squeeze_scalar();
 
@@ -1516,6 +1527,7 @@ pub fn prove_stage3(
         Stage3Proof {
             root_main,
             keccak_gkr,
+            logup_nonce,
             root_aux,
             logup_gkr,
             table_sc_polys,
@@ -1560,6 +1572,9 @@ pub fn verify_stage3(
     tr.absorb_bytes32(&proof.root_main);
 
     let gkr_out = verify_keccak_gkr(&proof.keccak_gkr, &mut tr)?;
+    if !tr.verify_pow(proof.logup_nonce, STAGE3_LOGUP_GRIND_BITS) {
+        return Err("Stage 3 LogUp PoW failed");
+    }
     let gamma = tr.squeeze_scalar();
     let beta = tr.squeeze_scalar();
 
@@ -1701,7 +1716,7 @@ mod tests {
         let _ = expected_s2_root;
 
         let p_fixed = build_s3_fixed_poly(&layout, &circuit);
-        let config = s3_config_jb100_128x();
+        let config = s3_config_jb122_256x();
         let fixed_vk = build_fixed_vk(&p_fixed, &config);
 
         let (proof, timings) = prove_stage3(
@@ -1714,13 +1729,13 @@ mod tests {
             s1_vk,
             pub_in,
         );
-        println!("[synthetic s3 jb100_128x] timings={timings:?}");
+        println!("[synthetic s3 jb122_256x] timings={timings:?}");
 
         let bytes = proof.to_bytes();
         let (dec, used) = Stage3Proof::decode_from(&config, &bytes).unwrap();
         assert_eq!(used, bytes.len());
         let vr = verify_stage3(&config, &layout, fixed_vk.root, s2_root, s1_vk, pub_in, &dec).unwrap();
-        println!("[synthetic s3 jb100_128x] verified in {:.3} ms ({} B)", vr.verify_secs * 1e3, vr.proof_bytes);
+        println!("[synthetic s3 jb122_256x] verified in {:.3} ms ({} B)", vr.verify_secs * 1e3, vr.proof_bytes);
 
         // Tamper checks
         let mut bad_s2 = s2_root;

@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 
 
-MAX_ALLOWED_GAS = 6_000_000
+MAX_ALLOWED_GAS = 6_500_000
 
 
 def find_free_port() -> int:
@@ -250,9 +250,10 @@ def main() -> int:
                 ("truncated proof", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], sample_proof[:30000]),
                 ("bit-flip in rootMain header", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 15)),
                 ("bit-flip in Keccak-GKR", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 120)),
-                ("bit-flip in rootAux header", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 14060)),
-                ("bit-flip in LogUp-GKR", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 15000)),
-                ("bit-flip in Stage3 AIR", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 28000)),
+                ("bit-flip in logup_nonce", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 14048)),
+                ("bit-flip in rootAux header", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 14068)),
+                ("bit-flip in LogUp-GKR", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 15008)),
+                ("bit-flip in Stage3 AIR", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, 28008)),
                 ("bit-flip in WHIR body", s3_fixed, s2_fixed, s1_vk, sample_pubs[0], sample_pubs[1], flip_byte(sample_proof, len(sample_proof) - 10)),
             ]
 

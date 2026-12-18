@@ -14,7 +14,7 @@ pub const NUM_EREGS: usize = 4;
 pub const NUM_RREGS: usize = 6;
 pub const R_ZERO: u8 = 6;
 pub const S1_MAIN_LOG_VARS: usize = 23;
-pub const MAX_STAGE1_KECCAKS: usize = 1024;
+pub const MAX_STAGE1_KECCAKS: usize = 2048;
 
 // ---- Stage 1 GF(2^64) & GF(2^192) Reference Arithmetic ----
 
@@ -577,7 +577,7 @@ pub fn execute_microvm(
             MicroOp::KeccakPermStep { perm_reg } => {
                 let p = rregs[perm_reg as usize] as usize;
                 if p + 1 > MAX_STAGE1_KECCAKS {
-                    return Err("keccak_f_calls exceeded 1024");
+                    return Err("keccak_f_calls exceeded 2048");
                 }
                 rregs[perm_reg as usize] = (p + 1) as u64;
                 stats.keccak_perms = stats.keccak_perms.max(p + 1);
@@ -1507,11 +1507,11 @@ impl RamMap {
             lr_stack: a.alloc(32),
             lr_sp: a.alloc(1),
             m_tmp: a.alloc(9),
-            m_nodes_pos: a.alloc(32),
-            m_orig_pos: a.alloc(16),
-            m_nodes_h0: a.alloc(32),
-            m_nodes_h1: a.alloc(32),
-            m_row_buf: a.alloc(16 * 96),
+            m_nodes_pos: a.alloc(64),
+            m_orig_pos: a.alloc(24),
+            m_nodes_h0: a.alloc(64),
+            m_nodes_h1: a.alloc(64),
+            m_row_buf: a.alloc(21 * 96),
             cfg_folds: a.alloc(4),
             cfg_lirs: a.alloc(4),
             cfg_queries: a.alloc(4),
@@ -1568,8 +1568,8 @@ impl RamMap {
             w_glued_ood: a.alloc(68),
             w_glued_mu: a.alloc(4),
             w_glued_nq: a.alloc(4),
-            w_glued_q: a.alloc(64),
-            w_glued_qw: a.alloc(64),
+            w_glued_q: a.alloc(128),
+            w_glued_qw: a.alloc(128),
             w_res: a.alloc(128),
             sc_eqs: a.alloc(24),
             sc_is_eq: a.alloc(24),
@@ -2391,7 +2391,7 @@ fn emit_keccak_and_transcript(a: &mut Asm, m: &RamMap, l: &Labels) {
     a.jmp(lbl_leaf_lp);
 
     // 4-ary Merkle tree bottom-up rounds (plus optional single 2-to-1 root step if height is odd)
-    // with ping-pong src_off (0/16) & dst_off (16/0).
+    // with ping-pong src_off (0/32) & dst_off (32/0).
     a.bind(lbl_leaf_dn);
     a.ld_abs_r(R0, m.sub_tmp + 22); // height
     a.split_r(R0, R1, R0, 1);       // R0 = height & 1 (has_top_bin), R1 = height >> 1 (num_four)
@@ -2400,8 +2400,8 @@ fn emit_keccak_and_transcript(a: &mut Asm, m: &RamMap, l: &Labels) {
     a.set_r(R0, 0);
     a.st_abs_r(m.sub_tmp + 24, R0); // lvl = 0
     a.st_abs_r(m.sub_tmp + 29, R0); // src_off = 0
-    a.set_r(R0, 16);
-    a.st_abs_r(m.sub_tmp + 30, R0); // dst_off = 16
+    a.set_r(R0, 32);
+    a.st_abs_r(m.sub_tmp + 30, R0); // dst_off = 32
     let lbl_mlvl_lp = a.new_label();
     let lbl_mlvl_dn = a.new_label();
     a.bind(lbl_mlvl_lp);
@@ -4848,7 +4848,7 @@ fn emit_whir(a: &mut Asm, m: &RamMap, l: &Labels) {
     a.ld_abs_r(R0, m.tmp + 9);  // depth
     a.call(l.sample_queries);
 
-    // lambda = sample(); query_weights = powers(lambda, n_q) -> tmp+30..45? Use w_glued_qw + g1_idx*16!
+    // lambda = sample(); query_weights = powers(lambda, n_q) -> w_glued_qw + g1_idx*32
     a.call(l.sample_one);
     a.st_abs_e(m.tmp + 60, E0); // lambda
 
@@ -4862,7 +4862,7 @@ fn emit_whir(a: &mut Asm, m: &RamMap, l: &Labels) {
     a.ld_abs_r(R0, m.tmp + 5);  // g_idx (for OOD), g_idx + 1 (for queries)
     a.add_imm_r(R0, R0, 1);
     a.set_r(R2, 0);
-    a.pack_r(R1, R0, R2, 4);    // 16 * (g_idx + 1)
+    a.pack_r(R1, R0, R2, 5);    // 32 * (g_idx + 1)
     a.add_imm_r(R1, R1, m.w_glued_qw);
     a.st_abs_r(m.tmp + 61, R1); // qw_ptr
     a.set_e(E1, [1, 0, 0]);
@@ -4899,11 +4899,11 @@ fn emit_whir(a: &mut Asm, m: &RamMap, l: &Labels) {
     a.ld_abs_e(E2, m.tmp + 62);
     a.add_e(E2, E2, E0);
     a.st_abs_e(m.tmp + 62, E2);
-    // Also save query index m_orig_pos[q] into w_glued_q + 16*(g_idx+1) + q
+    // Also save query index m_orig_pos[q] into w_glued_q + 32*(g_idx+1) + q
     a.ld_abs_r(R1, m.tmp + 5);
     a.add_imm_r(R1, R1, 1);
     a.set_r(R3, 0);
-    a.pack_r(R1, R1, R3, 4);
+    a.pack_r(R1, R1, R3, 5);
     a.add_imm_r(R1, R1, m.w_glued_q);
     a.add_r(R1, R1, R0); // R1 = dst (R0 is q, still intact!)
     a.set_r(R3, m.m_orig_pos);
@@ -5257,8 +5257,8 @@ fn emit_whir(a: &mut Asm, m: &RamMap, l: &Labels) {
     a.ld_abs_r(R2, m.tmp + 15);
     a.beq_r(R2, R1, lbl_iwdn);
     a.set_r(R3, 0);
-    a.pack_r(R1, R0, R3, 4); // 16 * g
-    a.add_r(R1, R1, R2);     // 16 * g + i
+    a.pack_r(R1, R0, R3, 5); // 32 * g
+    a.add_r(R1, R1, R2);     // 32 * g + i
     a.st_abs_r(m.tmp + 17, R1);
     a.set_r(R3, m.w_glued_q); a.add_r(R3, R3, R1);
     a.ld_r(R0, R3, 0); // q
@@ -5648,13 +5648,13 @@ pub fn build_verify_stage1_program() -> MicroProgram {
         a.call(l.abs_u64_unaligned5);
         a.ld_abs_r(R0, m.tmp);
     };
-    next_u64_u5(&mut a); // cfg_id == 0 (Stage 1 JB100 4-ary Keccak)
+    next_u64_u5(&mut a); // cfg_id == 0 (Stage 1 JB124 4-ary Keccak)
     a.set_r(R1, 0);
     a.emit(MicroOp::AssertEqR { rs1: R0, rs2: R1 });
     let folds = [6u64, 5, 5, 0];
     let lirs = [9u64, 13, 18, 0];
-    let qs = [16u64, 11, 8, 0];
-    let pows = [30u64, 30, 29, 0];
+    let qs = [21u64, 15, 11, 0];
+    let pows = [30u64, 30, 30, 0];
     a.set_r(R1, 3);
     a.st_abs_r(m.cfg_levels, R1);
     for lv in 0..4u64 {
